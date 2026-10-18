@@ -206,8 +206,8 @@ change:
 - Status shows the last reading at once (with the time it was read) and refreshes behind it, rather than drawing
   "Reading the recorders..." between the prerendered cards and the new ones. A reading older than 15 s is read again
   before a page is prerendered.
-- Show takes a clip that is already in the cache in the same render, so the page does not draw the busy
-  overlay without a player first. Only a clip that has to be built shows the overlay.
+- Show prepares its clip in the same render (nothing is copied, see "Cache" below), so the page never draws a busy
+  state before the player.
 - The calendars keep their scroll position: Shows keeps where its week grid was scrolled to (per browser tab) through
   the hand-over, view switches and Back from a show; Recordings starts its grid at three hours before now. Both are
   placed by `wwwroot/js/calendar-state.js` before the frame is painted (PDCalendar's own ScrollToHour scrolls after a
@@ -249,7 +249,7 @@ API:
   `clipSeconds`). 400 with `{ "error": ... }` for
   bad input (from not before to, a window ending in the future, longer than 4 hours, unknown station or recorder,
   margins outside 0 to 60 minutes); 404 when nothing was recorded in the window.
-- `GET /media/clip/<id>.mp3` serves the cached clip as `audio/mpeg` with range requests (206); add `?download=1` for a
+- `GET /media/clip/<id>.mp3` streams the clip from the segment files as `audio/mpeg` with range requests (206); add `?download=1` for a
   `Content-Disposition` download name.
 - `GET /healthz` is 200 when every configured data root exists (used by the container health check).
 
@@ -272,7 +272,7 @@ How clips are made and how accurate they are:
 - Wall time maps to a byte offset by the stream bitrate (128 kbps is 16000 bytes a second), allowing for the Revma start
   offset (byte 0 of a segment that began on a connect holds audio from about 5 s before its `startUtc`). The cut is then
   moved to a real MP3 frame boundary (three consecutive valid frame headers), so a clip never starts or ends mid-frame,
-  and every finished clip is checked to be whole frames. **Positions are accurate to about a second**; after a reconnect
+  and every join is checked to start a valid frame. **Positions are accurate to about a second**; after a reconnect
   inside a segment they can be off by a few seconds, because the replayed audio at a reconnect is estimated.
 - The open segment (`.mp3.part`) can be clipped while it is written; its gaps are not known until the hour closes.
 - Marker positions, the shaded show range and the UTC wall time beside the player come from UTC times mapped through
@@ -281,9 +281,13 @@ How clips are made and how accurate they are:
 - A one minute clip is about 1 MB. The longest clip is 4 hours (about 230 MB); margins that would pass that are
   reduced, with a warning.
 
-Cache: clips are kept in `/cache` named by a hash of the exact pieces (including each file's size and time, so a
-growing `.part` gives a new clip). Housekeeping at start-up and daily removes clips older than 24 hours and then the
-oldest until the cache is under 2 GB.
+Cache: a clip is never copied. Its id is a hash of the exact pieces (including each file's size and time, so a
+growing `.part` gives a new clip), and `/cache/<id>.json` keeps only its byte ranges and download name. The media
+endpoint streams those ranges straight from the segment files (only files in the recorders' folders are read), so
+playback and download start at once and seeking fetches just that part; the player stripes the parts of the seek bar
+not loaded yet. A piece of the open segment is still found after the recorder renames its `.part` at the hour. The
+clip's length in seconds is its bytes over the byte rate (the stream is constant bitrate). Housekeeping at start-up
+and daily removes manifests older than 24 hours and any MP3 files left from before clips were streamed.
 
 Settings (environment variables): `WAA_STATION` (default `burst`), `WAA_RECORDERS` (`a=/data/a,b=/data/b`, required;
 start-up fails naming the setting if it is missing or a root does not exist), `WAA_RECORDER_HEALTH`

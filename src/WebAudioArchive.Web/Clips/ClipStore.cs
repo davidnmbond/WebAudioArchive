@@ -61,7 +61,8 @@ public sealed class ClipStore(string cacheDir, IReadOnlyList<string> allowedRoot
         var id = IdFor(station, plan);
         var file = new ClipFile(id, plan.Pieces.Sum(p => p.EndByte - p.StartByte), SecondsOf(plan), DownloadName(station, plan));
         var path = ManifestPath(id);
-        if (File.Exists(path))
+        // An info file left from when clips were built has the same name but no pieces; it is replaced.
+        if (ReadManifest(id) is { Pieces.Count: > 0 })
         {
             // Touch it so housekeeping, which removes the oldest, keeps a clip that is in use.
             try { File.SetLastWriteTimeUtc(path, DateTime.UtcNow); }
@@ -87,24 +88,27 @@ public sealed class ClipStore(string cacheDir, IReadOnlyList<string> allowedRoot
     /// </summary>
     public (ClipManifest Manifest, ClipStream Stream)? Open(string id)
     {
-        if (!IsValidId(id)) return null;
-        ClipManifest? manifest;
-        try
-        {
-            manifest = JsonSerializer.Deserialize<ClipManifest>(File.ReadAllText(ManifestPath(id)), Json);
-        }
-        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
-        {
-            return null;
-        }
-
-        if (manifest?.Pieces is not { Count: > 0 } pieces || !pieces.All(p => IsAllowed(p.Path) && p.Start >= 0 && p.End > p.Start))
+        if (!IsValidId(id) || ReadManifest(id) is not { } manifest) return null;
+        if (manifest.Pieces is not { Count: > 0 } pieces || !pieces.All(p => IsAllowed(p.Path) && p.Start >= 0 && p.End > p.Start))
         {
             log.LogWarning("Clip {Id}'s manifest is incomplete or names a file outside the recorders' folders; not serving it", id);
             return null;
         }
 
         return (manifest, new ClipStream(pieces));
+    }
+
+    ClipManifest? ReadManifest(string id)
+    {
+        try
+        {
+            var path = ManifestPath(id);
+            return File.Exists(path) ? JsonSerializer.Deserialize<ClipManifest>(File.ReadAllText(path), Json) : null;
+        }
+        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
+        {
+            return null;
+        }
     }
 
     bool IsAllowed(string path)

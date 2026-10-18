@@ -86,6 +86,21 @@ public sealed class ClipStoreTests : IDisposable
     }
 
     [Fact]
+    public void An_info_file_left_from_before_streaming_is_replaced_by_a_manifest()
+    {
+        SegmentFiles.Closed(Data, "burst", T0, 60, firstSeq: 0);
+        var plan = PlanFor(T0.AddSeconds(10), T0.AddSeconds(20), T0.AddHours(1));
+        Directory.CreateDirectory(Cache);
+        // Built clips kept {downloadName, seconds, bytes} beside the MP3 under the same id.
+        File.WriteAllText(Path.Combine(Cache, ClipStore.IdFor("burst", plan) + ".json"), "{\"downloadName\":\"x.mp3\",\"seconds\":10,\"bytes\":160000}");
+
+        var clip = Store().Register("burst", plan);
+
+        using var stream = Store().Open(clip.Id)!.Value.Stream;
+        Assert.Equal(clip.Bytes, ReadAll(stream).Length);
+    }
+
+    [Fact]
     public void A_clip_of_the_open_segment_still_plays_after_the_recorder_closes_it()
     {
         var open = SegmentFiles.Open(Data, "burst", T0, T0.AddSeconds(60), firstSeq: 0, burstSeconds: 0);

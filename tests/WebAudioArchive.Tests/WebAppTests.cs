@@ -224,6 +224,15 @@ public sealed class WebAppTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task The_segment_catalog_is_read_at_start_up_before_any_page_asks_for_it()
+    {
+        // On a slow share the first full read takes seconds; it is done in the background at start, not by the first visitor.
+        var catalog = _factory.Services.GetRequiredService<web::WebAudioArchive.Web.Clips.SegmentCatalog>();
+        for (var i = 0; i < 100 && catalog.SidecarReads == 0; i++) await Task.Delay(50);
+        Assert.True(catalog.SidecarReads > 0, "the catalog was read at start-up");
+    }
+
+    [Fact]
     public async Task Recordings_page_has_the_table_and_utc_columns()
     {
         var html = WebUtility.HtmlDecode(await _client.GetStringAsync("/recordings"));

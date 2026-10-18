@@ -5,6 +5,27 @@ namespace WebAudioArchive.Web;
 /// <summary>A public type in this assembly, for WebApplicationFactory in the tests.</summary>
 public sealed class WebEntryPoint;
 
+/// <summary>
+/// Reads the segment catalog once at start-up, in the background, so the first page does not wait for it. On a slow share
+/// (Docker Desktop on Windows) reading every sidecar takes seconds; after that the catalog only reads new ones.
+/// </summary>
+public sealed class CatalogWarmup(SegmentCatalog catalog, ILogger<CatalogWarmup> log) : BackgroundService
+{
+    protected override Task ExecuteAsync(CancellationToken stoppingToken) => Task.Run(() =>
+    {
+        try
+        {
+            var started = System.Diagnostics.Stopwatch.StartNew();
+            var count = catalog.All().Sum(r => r.Segments.Count);
+            log.LogInformation("Read {Count} segments at start-up in {Ms} ms", count, started.ElapsedMilliseconds);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            log.LogWarning("Could not read the segments at start-up: {Error}", ex.Message);
+        }
+    }, stoppingToken);
+}
+
 /// <summary>Cache housekeeping at start-up and then once a day.</summary>
 public sealed class CacheHousekeeper(WebSettings settings, TimeProvider time, ILogger<CacheHousekeeper> log) : BackgroundService
 {

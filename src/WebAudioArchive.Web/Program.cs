@@ -55,6 +55,7 @@ builder.Services.AddSingleton<StatusService>();
 builder.Services.AddSingleton<RecordingsQuery>();
 builder.Services.AddSingleton<AnalysisReader>();
 builder.Services.AddHostedService<CacheHousekeeper>();
+builder.Services.AddHostedService<CatalogWarmup>();
 // The schedule: page URL and zone from the stations config; fetched at start and every 15 minutes, last good kept.
 var scheduleSource = ScheduleSource.Load(settings.Station, Setting("WAA_STATIONS_CONFIG"));
 builder.Services.AddSingleton(scheduleSource);
