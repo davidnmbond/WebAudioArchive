@@ -69,6 +69,36 @@ public sealed class ClipStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task Reads_of_any_size_and_seeks_anywhere_return_the_right_bytes()
+    {
+        // The stream reads the segments a megabyte at a time and serves smaller reads from that; check it across its
+        // buffer's edges and the join, with sync and async reads, as the browser's range requests and the server use it.
+        var s1 = SegmentFiles.Closed(Data, "burst", T0, 600, firstSeq: 0);
+        SegmentFiles.Closed(Data, "burst", T0.AddMinutes(10), 600, firstSeq: s1.Frames);
+        var plan = PlanFor(T0.AddSeconds(5), T0.AddMinutes(19), T0.AddHours(1));
+        var clip = Store().Register("burst", plan);
+        var expected = plan.Pieces.SelectMany(p => File.ReadAllBytes(p.Segment.AudioPath)[(int)p.StartByte..(int)p.EndByte]).ToArray();
+        Assert.True(expected.Length > 3 * ClipStream.ChunkBytes, "the clip spans several chunks");
+
+        using var stream = Store().Open(clip.Id)!.Value.Stream;
+        var random = new Random(7);
+        for (var i = 0; i < 200; i++)
+        {
+            var at = random.NextInt64(0, expected.Length);
+            var count = (int)Math.Min(random.Next(1, 3 * ClipStream.ChunkBytes), expected.Length - at);
+            stream.Position = at;
+            var got = new byte[count];
+            if (i % 2 == 0) stream.ReadExactly(got);
+            else await stream.ReadExactlyAsync(got);
+            Assert.True(expected.AsSpan((int)at, count).SequenceEqual(got), $"bytes {at} to {at + count}");
+            Assert.Equal(at + count, stream.Position);
+        }
+
+        stream.Position = expected.Length;
+        Assert.Equal(0, stream.Read(new byte[10]));
+    }
+
+    [Fact]
     public void The_same_plan_gives_the_same_id_and_a_grown_part_a_new_one()
     {
         var open = SegmentFiles.Open(Data, "burst", T0, T0.AddSeconds(60), firstSeq: 0, burstSeconds: 0);

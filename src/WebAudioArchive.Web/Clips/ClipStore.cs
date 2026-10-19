@@ -140,13 +140,20 @@ public sealed class ClipStore(string cacheDir, IReadOnlyList<string> allowedRoot
 
 /// <summary>
 /// A read-only, seekable stream over a clip's pieces, opening each segment file only when it is read, with the same
-/// sharing the recorder allows. A piece of the open segment is still found after the recorder renames its .mp3.part to
-/// .mp3 at the hour (the bytes are the same).
+/// sharing the recorder allows. It reads a segment <see cref="ChunkBytes"/> at a time, sequentially, and serves smaller
+/// reads from that: the server copies in 64 KB reads, and 64 KB reads of a file not yet in the OS cache ran at about
+/// 4 MB/s against 150 MB/s and more for 1 MB sequential reads. A piece of the open segment is still found after the
+/// recorder renames its .mp3.part to .mp3 at the hour (the bytes are the same).
 /// </summary>
 public sealed class ClipStream : Stream
 {
+    public const int ChunkBytes = 1 << 20;
+
     readonly IReadOnlyList<ClipManifestPiece> _pieces;
     readonly long[] _offsets;
+    readonly byte[] _chunk = new byte[ChunkBytes];
+    long _chunkStart;   // clip offset of _chunk[0]
+    int _chunkLength;   // valid bytes in _chunk
     long _position;
     FileStream? _file;
     int _fileIndex = -1;
@@ -173,30 +180,38 @@ public sealed class ClipStream : Stream
 
     public override int Read(Span<byte> buffer)
     {
-        if (!Locate(buffer.Length, out var file, out var want)) return 0;
-        var n = file.Read(buffer[..want]);
-        return Advanced(n);
+        if (buffer.Length == 0 || _position >= Length) return 0;
+        if (!Buffered())
+        {
+            var (file, index, want) = Fill();
+            Filled(file.Read(_chunk.AsSpan(0, want)), index);
+        }
+
+        return CopyOut(buffer);
     }
 
     public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
     {
-        if (!Locate(buffer.Length, out var file, out var want)) return 0;
-        var n = await file.ReadAsync(buffer[..want], cancellationToken).ConfigureAwait(false);
-        return Advanced(n);
+        if (buffer.Length == 0 || _position >= Length) return 0;
+        if (!Buffered())
+        {
+            var (file, index, want) = Fill();
+            Filled(await file.ReadAsync(_chunk.AsMemory(0, want), cancellationToken).ConfigureAwait(false), index);
+        }
+
+        return CopyOut(buffer.Span);
     }
 
     public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
         ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
 
-    /// <summary>Positions the right segment file for the current position; false at the end of the clip.</summary>
-    bool Locate(int room, out FileStream file, out int want)
+    bool Buffered() => _position >= _chunkStart && _position < _chunkStart + _chunkLength;
+
+    /// <summary>Positions the right segment file to read the chunk that starts at the current position (never past its piece).</summary>
+    (FileStream File, int Index, int Want) Fill()
     {
-        file = null!;
-        want = 0;
-        if (_position >= Length || room == 0) return false;
         var i = Array.BinarySearch(_offsets, _position);
         if (i < 0) i = ~i - 1;
-        if (i >= _pieces.Count) return false;
         var piece = _pieces[i];
         var within = _position - _offsets[i];
         if (_fileIndex != i)
@@ -206,28 +221,36 @@ public sealed class ClipStream : Stream
             _fileIndex = i;
         }
 
-        file = _file!;
-        file.Position = piece.Start + within;
-        want = (int)Math.Min(room, piece.End - piece.Start - within);
-        return true;
+        _file!.Position = piece.Start + within;
+        return (_file, i, (int)Math.Min(ChunkBytes, piece.End - piece.Start - within));
     }
 
-    int Advanced(int n)
+    void Filled(int n, int index)
     {
-        if (n == 0) throw new IOException($"{_pieces[_fileIndex].Path} ended before byte {_pieces[_fileIndex].End}");
+        if (n == 0) throw new IOException($"{_pieces[index].Path} ended before byte {_pieces[index].End}");
+        _chunkStart = _position;
+        _chunkLength = n;
+    }
+
+    int CopyOut(Span<byte> buffer)
+    {
+        var from = (int)(_position - _chunkStart);
+        var n = Math.Min(buffer.Length, _chunkLength - from);
+        _chunk.AsSpan(from, n).CopyTo(buffer);
         _position += n;
         return n;
     }
 
     static FileStream OpenPiece(string path)
     {
+        // No FileStream buffer (the chunk is the buffer) and a sequential hint, so the OS reads ahead.
         try
         {
-            return new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1 << 16, FileOptions.Asynchronous);
+            return new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 0, FileOptions.SequentialScan);
         }
         catch (FileNotFoundException) when (path.EndsWith(".part", StringComparison.Ordinal))
         {
-            return new FileStream(path[..^".part".Length], FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1 << 16, FileOptions.Asynchronous);
+            return new FileStream(path[..^".part".Length], FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 0, FileOptions.SequentialScan);
         }
     }
 
