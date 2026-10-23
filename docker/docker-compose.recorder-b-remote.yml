@@ -1,0 +1,27 @@
+# Recorder B on its own host (pdl-rune-02 since 2026-10-23), so one machine's Docker update or restart can never stop
+# both recorders. It records to its own disk; the PC that runs recorder A and the web app pulls B's closed segments into
+# its data/b over SSH (WebAudioArchive.Worker --pull, see docs/operations.md, "Recorder B on pdl-rune-02").
+# Run on that host, from a checkout of this repository:
+#   WAA_PUBLISH_IP=<this host's LAN address> docker compose -f docker/docker-compose.recorder-b-remote.yml up -d --build recorder-b
+# The health port is published on the LAN address named in WAA_PUBLISH_IP only (it serves /healthz and status, no
+# audio), for the web app's Status page. Keep the host's clock NTP-synced: segment names and times are UTC from it.
+name: waa-recorder-b
+
+services:
+  recorder-b:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    image: webaudioarchive:local
+    container_name: waa-recorder-b
+    restart: always
+    stop_grace_period: 30s
+    labels:
+      waa.role: recorder
+    environment:
+      WAA_INSTANCE_ID: ${WAA_INSTANCE_ID:-rune-02}-b
+    volumes:
+      - ${WAA_DATA_DIR:-../data}/b:/data
+      - ../config:/config:ro
+    ports:
+      - "${WAA_PUBLISH_IP:?set WAA_PUBLISH_IP to this host's LAN address}:8081:8080"

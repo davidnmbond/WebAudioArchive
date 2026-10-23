@@ -19,7 +19,8 @@ services:
     environment:
       WAA_STATION: burst
       WAA_RECORDERS: a=/data/a,b=/data/b
-      WAA_RECORDER_HEALTH: a=http://recorder-a:8080/healthz,b=http://recorder-b:8080/healthz
+      # Recorder B runs on pdl-rune-02 (docker-compose.recorder-b-remote.yml); its health is on that host's LAN address.
+      WAA_RECORDER_HEALTH: a=http://recorder-a:8080/healthz,b=http://<b-host-lan-ip>:8081/healthz
       WAA_CACHE: /cache
       # The Shows tab reads the station's scheduleUrl and timezone from here (read-only).
       WAA_STATIONS_CONFIG: /config/stations.json

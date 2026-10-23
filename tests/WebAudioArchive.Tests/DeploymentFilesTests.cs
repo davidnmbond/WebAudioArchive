@@ -73,7 +73,7 @@ public class DeploymentFilesTests
     [Fact]
     public void Recorders_are_untouched_by_analysis()
     {
-        foreach (var name in new[] { "recorder-a", "recorder-b" })
+        foreach (var name in Recorders.Keys)
         {
             Assert.DoesNotContain("analysis", Recorders[name]);
             Assert.DoesNotContain("gpu", Recorders[name]);

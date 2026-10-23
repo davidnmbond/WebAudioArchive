@@ -5,7 +5,7 @@
 The recorders are their own compose project (`waa-recorders`), so building or restarting anything else never recreates them.
 First install only (no recorders running yet): start the recorders first (they create the shared network `waa`), then the rest:
 
-    docker compose -f docker/docker-compose.recorders.yml up -d --build recorder-a recorder-b
+    docker compose -f docker/docker-compose.recorders.yml up -d --build recorder-a
     docker compose -f docker/docker-compose.yml up -d --build web
     docker compose -f docker/docker-compose.yml up -d consolidator
 
@@ -13,7 +13,7 @@ The consolidator has no build of its own: it runs the image the recorders file b
 recorders. On Linux create its output folder first, owned by uid 1654, or Docker creates it as root and the
 consolidator cannot write: `mkdir -p data/merged && sudo chown 1654:1654 data/merged` (under `WAA_DATA_DIR` if set).
 
-This starts both recorders together, so use it only when neither is recording. For every later change, upgrade one
+Recorder B runs on pdl-rune-02 (see "Dual recording (A and B)"). For every later change, upgrade one
 recorder at a time as described under "Dual recording (A and B)", and never stop both together. Always name the
 services, and never use `--remove-orphans`.
 
@@ -25,7 +25,7 @@ beside the compose file. On Linux the data folder must be writable by uid 1654.
 - Audio: `<data>/<station>/master/<yyyy>/<MM-dd>/<HHmmss>.mp3`, sidecar `.json` beside it. UTC throughout.
 - A `.mp3.part` file is the segment being written. After a crash it is finished on the next start
   (`endedBy: crash`).
-- Health: `http://127.0.0.1:8080/healthz` for recorder A and `http://127.0.0.1:8081/healthz` for recorder B (503 if an enabled station has written no frame for 2 minutes after the
+- Health: `http://127.0.0.1:8080/healthz` for recorder A and `http://<b-host-lan-ip>:8081/healthz` for recorder B on pdl-rune-02 (503 if an enabled station has written no frame for 2 minutes after the
   first 3 minutes of uptime).
 
 ## Reading the sidecar
@@ -59,29 +59,84 @@ makes clips on request); no disk-space guard (plan 5). Two instances are indepen
 
 ## Dual recording (A and B)
 
-The recorders compose file (`docker/docker-compose.recorders.yml`) runs two recorders, `waa-recorder-a` and `waa-recorder-b`, each with its own stream connection,
-instance id (`<WAA_INSTANCE_ID>-a`, `-b`) and data folder (`data/a`, `data/b`). They do not talk to each other.
-Their segments overlap and are not byte-identical (see the Known limits). To get a period, use whichever
-recorder has no gap in it (read each segment's `.json`), or stitch from both.
+Two recorders, each with its own stream connection, instance id and data folder, on two hosts so that one machine's
+Docker update, restart or failure can never stop both. They do not talk to each other. Their segments overlap and are
+not byte-identical (see the Known limits); the consolidator merges them.
 
-Upgrade one at a time and never stop both together:
+- **Recorder A** runs on this PC: `docker/docker-compose.recorders.yml`, project `waa-recorders`, instance
+  `<WAA_INSTANCE_ID>-a` (default `home-a`), data `data/a`, health `http://127.0.0.1:8080/healthz`.
+- **Recorder B** runs on pdl-rune-02 (since 2026-10-23): `docker/docker-compose.recorder-b-remote.yml`, project
+  `waa-recorder-b`, instance `rune-02-b`, data on that host, health `http://<b-host-lan-ip>:8081/healthz` (LAN only).
+  This PC pulls B's closed segments into `data/b` every 5 minutes, so the web app, the consolidator and analysis read
+  B from `data/b` as before.
+
+Both were on this PC until 2026-10-20, when an automatic Docker Desktop update (UniGetUI) stopped Docker and nothing
+started it again: both recorders were down for 48 hours. Containers use `restart: always`, which only helps while
+Docker itself runs.
+
+Upgrade one recorder at a time, only while the other is recording:
 
     docker compose -f docker/docker-compose.recorders.yml up -d --build recorder-a
     curl http://127.0.0.1:8080/healthz      # wait for connected true and a recent lastFrameWrittenUtc
-    docker compose -f docker/docker-compose.recorders.yml up -d --build recorder-b
 
-One-time migration from the old single project (when the recorders still belong to the `docker` project). Do one
-recorder at a time and never use `--remove-orphans`:
+and on pdl-rune-02, from its checkout of this repository:
 
-1. `docker compose -f docker/docker-compose.recorders.yml build recorder-a`
-2. `docker stop waa-recorder-a; docker rm waa-recorder-a`, then
-   `docker compose -f docker/docker-compose.recorders.yml up -d recorder-a`. Wait for `/healthz` to show connected and
-   a frame in the last 10 s.
-3. The same for `recorder-b` (ports 8081).
-4. `docker compose -f docker/docker-compose.yml up -d --build web`, then
-   `docker compose -f docker/docker-compose.yml up -d consolidator` (always name services; never `--remove-orphans`).
+    WAA_PUBLISH_IP=<b-host-lan-ip> docker compose -f docker/docker-compose.recorder-b-remote.yml up -d --build recorder-b
 
-Containers use `restart: always`, so Docker restarts them after a crash. They only run while Docker Desktop is
+### One-time migration (from the old single project, with both recorders on this PC)
+
+Every container step needs the owner's go-ahead. Never use `--remove-orphans`, always name services, and do not run
+`up` on `docker/docker-compose.yml` until step 5.
+
+1. **Start B on pdl-rune-02**, recording to its own disk only (nothing reaches this PC yet). Check the host's clock is
+   NTP-synced (`timedatectl`), then run the `up -d --build recorder-b` line above. Wait until
+   `http://<b-host-lan-ip>:8081/healthz` shows connected and a frame in the last 10 s.
+2. **Stop the local B** (A covers the gap): `docker stop waa-recorder-b`, then `docker rm waa-recorder-b`. Note the
+   `endUtc` of its last segment in `data/b/burst/master` (crash recovery may finish its last `.part` on the next start;
+   it no longer starts here, so read the newest `.json`).
+3. **Start the pull.** Write `data/b/burst/sync-config.json` (outside the repository):
+
+        { "host": "david_bond@pdl-rune-02.panoramicdata.com",
+          "remoteMaster": "/home/david_bond/WebAudioArchive/data/b/burst/master",
+          "stationDir": "C:/Users/david/source/repos/davidnmbond/WebAudioArchive/data/b/burst",
+          "cutoverUtc": "<the endUtc from step 2, ending in Z>" }
+
+   Publish the worker once on this PC, run one pull by hand and check it, then schedule it every 5 minutes:
+
+        dotnet publish src/WebAudioArchive.Worker -c Release -o C:/ProgramData/WebAudioArchive/pull
+        dotnet C:/ProgramData/WebAudioArchive/pull/WebAudioArchive.Worker.dll --pull <path to sync-config.json>
+        schtasks /Create /TN "WebAudioArchive pull B" /SC MINUTE /MO 5 /TR "dotnet C:\ProgramData\WebAudioArchive\pull\WebAudioArchive.Worker.dll --pull <path to sync-config.json>"
+
+   The scheduled task must run as the user whose SSH key pdl-rune-02 accepts.
+
+4. **Move A into the recorders project:** `docker compose -f docker/docker-compose.recorders.yml build recorder-a`,
+   then `docker stop waa-recorder-a; docker rm waa-recorder-a`, then
+   `docker compose -f docker/docker-compose.recorders.yml up -d recorder-a` (this creates the `waa` network). Wait for
+   `/healthz` to show connected and a frame in the last 10 s.
+5. `docker compose -f docker/docker-compose.yml up -d --build web`, then
+   `docker compose -f docker/docker-compose.yml up -d consolidator`.
+
+### The pull (B into data/b)
+
+`WebAudioArchive.Worker --pull <sync-config.json>` runs once and exits (0 when all went well, 1 when anything was
+refused or the run stopped; the scheduled task tries again 5 minutes later). It uses this PC's own `ssh` and `scp`, key
+authentication only, and keeps the consolidator's rules (issue #104):
+
+- One way, from pdl-rune-02 to this PC. It never deletes, and never writes `held/` or `merged/`.
+- Only segments whose sidecar starts at or after `cutoverUtc`, so the local B's last hour and the remote B never sit
+  side by side in `data/b`. The cutover is fixed once and never moved back.
+- A stem is skipped when `master/` holds its `.mp3` or `.json`, or `held/` its `.mp3`, `.json` or `.held.json` (a
+  deleted original's tombstone), so nothing the consolidator moved or deleted comes back. A same-named `.mp3` of
+  another size is never overwritten; it is reported.
+- The `.mp3` arrives first and the `.json` last, each under a `.sync-tmp` name that matches neither `*.mp3` nor
+  `*.json`, then renamed: readers take a segment as closed only when its `.json` sits beside a `.mp3` of the sidecar's
+  size. `.part` files are never copied.
+- Segments are copied in time order and a run stops at the first failure. Each run writes `data/b/burst/sync.json`
+  (`lastRunUtc`, `caughtUpToUtc`, `cutoverUtc`, what it copied and any problems); `caughtUpToUtc` is the end of the
+  newest closed segment here and never passes a hole, so the consolidator can wait for a late pull rather than merge
+  an hour from A alone.
+
+On this PC, containers use `restart: always`, so Docker restarts them after a crash. They only run while Docker Desktop is
 running: Docker Desktop must start on login, the computer must not sleep, and a reboot (for example for Windows
 Update) stops recording until Docker Desktop is back. This setup does not protect against the host or its disk
 failing.
@@ -291,7 +346,7 @@ and daily removes manifests older than 24 hours and any MP3 files left from befo
 
 Settings (environment variables): `WAA_STATION` (default `burst`), `WAA_RECORDERS` (`a=/data/a,b=/data/b`, required;
 start-up fails naming the setting if it is missing or a root does not exist), `WAA_RECORDER_HEALTH`
-(`a=http://recorder-a:8080/healthz,b=http://recorder-b:8080/healthz`), `WAA_CACHE` (default `/cache`), `WAA_PORT`
+(`a=http://recorder-a:8080/healthz,b=http://<b-host-lan-ip>:8081/healthz`), `WAA_CACHE` (default `/cache`), `WAA_PORT`
 (default 8080 inside the container), `WAA_STATIONS_CONFIG` (the stations config with the schedule URL and time zone;
 without it the Shows tab says the schedule is unavailable and everything else works).
 

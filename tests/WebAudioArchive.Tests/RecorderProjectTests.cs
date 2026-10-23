@@ -12,7 +12,7 @@ public class RecorderProjectTests
     [Fact]
     public void Recorders_live_only_in_their_own_project()
     {
-        Assert.Equal(new[] { "recorder-a", "recorder-b" }, Recorders.Keys.Order(StringComparer.Ordinal));
+        Assert.Equal(new[] { "recorder-a" }, Recorders.Keys.Order(StringComparer.Ordinal));
         Assert.Matches("(?m)^name: waa-recorders\r?$", RepoFiles.Read(RecordersFile));
         Assert.False(Main.ContainsKey("recorder-a"));
         Assert.False(Main.ContainsKey("recorder-b"));
@@ -21,6 +21,46 @@ public class RecorderProjectTests
             Assert.Contains("waa.role: recorder", Recorders[name]);
             Assert.Contains("restart: always", RepoFiles.Read(RecordersFile));
         }
+    }
+
+    [Fact]
+    public void Recorder_b_runs_on_another_host_in_its_own_project_and_is_published_only_on_an_address_named_there()
+    {
+        // Owner decision 2026-10-23: A and B in one Docker were both stopped for 48 h by one Docker Desktop update, so B
+        // runs on pdl-rune-02. This PC pulls B's closed segments into data/b (WebAudioArchive.Worker --pull).
+        const string file = "docker/docker-compose.recorder-b-remote.yml";
+        var text = RepoFiles.Read(file);
+        var services = RepoFiles.ComposeServices(file);
+        var b = services["recorder-b"];
+
+        Assert.Equal(new[] { "recorder-b" }, services.Keys);
+        Assert.Matches("(?m)^name: waa-recorder-b\r?$", text);
+        Assert.Contains("container_name: waa-recorder-b", b);
+        Assert.Contains("restart: always", text);
+        Assert.Contains("waa.role: recorder", b);
+        Assert.Contains("dockerfile: docker/Dockerfile", text);
+        Assert.Contains("WAA_INSTANCE_ID: ${WAA_INSTANCE_ID:-rune-02}-b", b);
+        Assert.Contains("/b:/data", b);
+        Assert.Contains("../config:/config:ro", b);
+        // Published on the LAN address the operator names, never on every interface by default.
+        Assert.Contains("\"${WAA_PUBLISH_IP:?", b);
+        Assert.DoesNotContain("0.0.0.0", b);
+        Assert.Contains(":8081:8080\"", b);
+
+        Assert.Contains("WAA_RECORDER_HEALTH: a=http://recorder-a:8080/healthz,b=http://<b-host-lan-ip>:8081/healthz", Main["web"]);
+    }
+
+    [Fact]
+    public void The_runbook_moves_a_into_the_recorders_project_then_cuts_b_over_to_the_remote_host()
+    {
+        var ops = RepoFiles.Read("docs/operations.md");
+
+        Assert.Contains("docker compose -f docker/docker-compose.recorder-b-remote.yml up -d --build recorder-b", ops);
+        Assert.Contains("docker stop waa-recorder-b", ops);
+        Assert.Contains("--pull", ops);
+        Assert.Contains("cutoverUtc", ops);
+        Assert.Contains("sync.json", ops);
+        Assert.DoesNotContain("up -d --build recorder-a recorder-b", ops);
     }
 
     [Fact]

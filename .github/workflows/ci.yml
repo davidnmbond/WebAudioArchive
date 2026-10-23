@@ -22,4 +22,6 @@ jobs:
       - run: docker build -f docker/Dockerfile.analysis -t webaudioarchive-analysis:ci .
       - run: docker compose -f docker/docker-compose.analysis.yml config --quiet
       - run: docker compose -f docker/docker-compose.whisper-dev.yml config --quiet
+      - run: docker compose -f docker/docker-compose.recorders.yml config --quiet
+      - run: WAA_PUBLISH_IP=192.0.2.1 docker compose -f docker/docker-compose.recorder-b-remote.yml config --quiet
       - run: docker compose -f docker/docker-compose.yml -f docker/docker-compose.web-analysis.yml config --quiet

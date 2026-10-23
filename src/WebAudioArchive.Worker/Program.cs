@@ -5,6 +5,9 @@ using WebAudioArchive.Worker.Consolidation;
 
 static string Setting(IConfiguration c, string name, string fallback) => c[name] ?? Environment.GetEnvironmentVariable(name) ?? fallback;
 
+// --pull: copies a remote recorder's closed segments into this PC's data folder once (see PullCommand), then exits.
+if (PullCommand.Requested(args)) return PullCommand.Run(args);
+
 if (args.Contains("--healthcheck"))
 {
     var port = Environment.GetEnvironmentVariable("WAA_PORT") ?? "8080";
