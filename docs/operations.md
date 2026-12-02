@@ -85,6 +85,22 @@ and on pdl-rune-02, from its checkout of this repository:
 
 ### One-time migration (from the old single project, with both recorders on this PC)
 
+Done on 2026-12-02 (the October attempt was never carried out). What differed from the steps below:
+
+- The SSH account on pdl-rune-02 had been renamed since October, so the checkout is `~/WebAudioArchive` under the
+  current account (copied with `git archive HEAD | ssh ... tar -x`), and `sync-config.json` names that account and
+  path. The account is not in the `docker` group, so compose runs under `sudo`.
+- Docker on pdl-rune-02 had been down since 2026-11-21: BuildKit's cache database was corrupt ("error initializing
+  buildkit: invalid database") and the daemon would not start. `/var/lib/docker/buildkit` was moved aside to
+  `buildkit.corrupt-20261202` and Docker started. Check `systemctl is-active docker` there after any unclean shutdown.
+- Remote B started at 17:36:54 UTC. This PC's Docker then failed (C: full) from 17:39 to 17:54, so remote B's first
+  segment held the only copy of that stretch. The cutover was therefore set to remote B's first segment start
+  (`2026-12-02T17:36:54Z`), not to the local B's last `endUtc`, and the local B's only later closed segment
+  (`175336`, 17:53 to 17:55, also held by A) was moved to `data/b/burst/set-aside-local-b/`. The local B's `170000`
+  segment never closed (no sidecar), so no reader treats it as closed.
+- The pull runs as the scheduled task "WebAudioArchive pull B" (every 5 minutes, through `conhost.exe --headless` so no
+  window appears), registered with `Register-ScheduledTask`.
+
 Every container step needs the owner's go-ahead. Never use `--remove-orphans`, always name services, and do not run
 `up` on `docker/docker-compose.yml` until step 5.
 
@@ -96,8 +112,8 @@ Every container step needs the owner's go-ahead. Never use `--remove-orphans`, a
    it no longer starts here, so read the newest `.json`).
 3. **Start the pull.** Write `data/b/burst/sync-config.json` (outside the repository):
 
-        { "host": "david_bond@pdl-rune-02.panoramicdata.com",
-          "remoteMaster": "/home/david_bond/WebAudioArchive/data/b/burst/master",
+        { "host": "<user>@pdl-rune-02.panoramicdata.com",
+          "remoteMaster": "/home/<user>/WebAudioArchive/data/b/burst/master",
           "stationDir": "C:/Users/david/source/repos/davidnmbond/WebAudioArchive/data/b/burst",
           "cutoverUtc": "<the endUtc from step 2, ending in Z>" }
 
