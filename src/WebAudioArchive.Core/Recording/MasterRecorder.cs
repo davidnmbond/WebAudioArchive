@@ -96,25 +96,15 @@ public sealed class MasterRecorder(string dataRoot, string stationId, string ins
                 log.LogError(ex, "Could not recover crashed segment {Part}; leaving it in place", part);
             }
         }
+
+        // A closed .mp3 with no sidecar (killed while writing it) is never read as closed, so rebuild it here.
+        SidecarRepair.Repair(MasterDir, instanceId, stationId, log);
     }
 
     void RecoverOne(string part)
     {
         var bytes = File.ReadAllBytes(part);
-        long good = 0;
-        var frames = 0;
-        double seconds = 0;
-        Mp3FrameHeader? first = null;
-        var splitter = new Mp3FrameSplitter();
-        FrameHandler handler = (ReadOnlySpan<byte> f, in Mp3FrameHeader h) =>
-        {
-            good += f.Length;
-            frames++;
-            seconds += h.FrameSeconds;
-            first ??= h;
-        };
-        splitter.Push(bytes, handler);
-        splitter.Complete(handler);
+        var (good, frames, seconds, first) = SidecarRepair.Scan(bytes);
 
         if (frames == 0)
         {
@@ -126,7 +116,7 @@ public sealed class MasterRecorder(string dataRoot, string stationId, string ins
         // Everything that can fail without changing the file is done before the truncate. The last-write time is read
         // first because SetLength would replace it with the recovery time.
         var final = part[..^".part".Length];
-        var start = StartFromPath(final);
+        var start = SidecarRepair.StartFromPath(final);
         var end = new DateTimeOffset(File.GetLastWriteTimeUtc(part), TimeSpan.Zero);
         if (end < start) end = start;
         var h0 = first!.Value;
@@ -147,15 +137,6 @@ public sealed class MasterRecorder(string dataRoot, string stationId, string ins
         }
 
         log.LogWarning("Recovered crashed segment {File}: {Frames} frames", final, frames);
-    }
-    static DateTimeOffset StartFromPath(string mp3Path)
-    {
-        var name = Path.GetFileName(mp3Path); // 103045.mp3 or 103045-1.mp3
-        var dayDir = Path.GetFileName(Path.GetDirectoryName(mp3Path))!; // MM-dd
-        var yearDir = Path.GetFileName(Path.GetDirectoryName(Path.GetDirectoryName(mp3Path)))!;
-        return new DateTimeOffset(
-            int.Parse(yearDir), int.Parse(dayDir[..2]), int.Parse(dayDir[3..5]),
-            int.Parse(name[..2]), int.Parse(name[2..4]), int.Parse(name[4..6]), TimeSpan.Zero);
     }
 
     Segment OpenSegment(DateTimeOffset utc, DateTimeOffset hour, Mp3FrameHeader header)
