@@ -64,6 +64,9 @@ services:
       WAA_MAX_HOURS_PER_PASS: "6"
       WAA_HOLD_DAYS: "0"
       WAA_MAX_UNPUSHED_HOURS: "12"
+      # With a minimum age under 24 hours, an hour waits for B's pull (data/b/burst/sync.json) to catch up to its end,
+      # or this long after its end when the pull is behind or down.
+      WAA_PEER_WAIT_MINUTES: "120"
     volumes:
       - ${WAA_DATA_DIR:-../data}/a:/data/a
       - ${WAA_DATA_DIR:-../data}/b:/data/b
