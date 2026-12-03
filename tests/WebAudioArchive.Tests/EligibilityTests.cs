@@ -33,6 +33,17 @@ public sealed class EligibilityTests : IDisposable
     }
 
     [Fact]
+    public void An_hour_closed_15_minutes_ago_is_eligible_with_a_15_minute_minimum_age()
+    {
+        var a = new[] { Seg("a", H10, H10.AddHours(1)) };
+        var now = H10.AddHours(1).AddMinutes(15);
+        var none = new HashSet<DateTimeOffset>();
+
+        Assert.Equal([H10], Eligibility.Hours(a, [], none, null, now, _ => true, TimeSpan.FromMinutes(15)));
+        Assert.Empty(Hours(a, now));
+    }
+
+    [Fact]
     public void An_hour_closed_at_24_hours_is_eligible()
     {
         var a = new[] { Seg("a", H10, H10.AddHours(1)) };

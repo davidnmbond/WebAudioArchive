@@ -163,7 +163,7 @@ public static class Eligibility
     /// <summary>
     /// UTC hours, oldest first, that are not merged yet, ended at least <see cref="MinAge"/> ago, have every overlapping
     /// source segment closed that long, that no open .part still reaches into, and for which <paramref name="settled"/>,
-    /// given every source segment of both recorders overlapping the hour, is true.
+    /// given every source segment of both recorders overlapping the hour, is true. <paramref name="minAge"/> defaults to <see cref="MinAge"/>.
     /// </summary>
     public static IReadOnlyList<DateTimeOffset> Hours(
         IReadOnlyList<SourceSegment> a,
@@ -171,8 +171,10 @@ public static class Eligibility
         IReadOnlySet<DateTimeOffset> mergedHours,
         DateTimeOffset? earliestOpenStartUtc,
         DateTimeOffset now,
-        Func<IReadOnlyList<SourceSegment>, bool> settled)
+        Func<IReadOnlyList<SourceSegment>, bool> settled,
+        TimeSpan? minAge = null)
     {
+        var age = minAge ?? MinAge;
         var all = a.Concat(b).ToList();
         var candidates = new SortedSet<DateTimeOffset>();
         foreach (var s in all)
@@ -185,11 +187,11 @@ public static class Eligibility
         foreach (var hour in candidates)
         {
             var end = hour.AddHours(1);
-            if (mergedHours.Contains(hour) || end + MinAge > now) continue;
+            if (mergedHours.Contains(hour) || end + age > now) continue;
             if (earliestOpenStartUtc is { } open && open < end) continue;
 
             var overlapping = all.Where(s => s.Meta.StartUtc < end && s.Meta.EndUtc > hour).ToList();
-            if (overlapping.All(s => s.Meta.EndUtc + MinAge <= now) && settled(overlapping)) result.Add(hour);
+            if (overlapping.All(s => s.Meta.EndUtc + age <= now) && settled(overlapping)) result.Add(hour);
         }
 
         return result;

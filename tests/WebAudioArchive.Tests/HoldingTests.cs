@@ -181,6 +181,17 @@ public sealed class HoldingTests : IDisposable
     }
 
     [Fact]
+    public void A_hold_rechecks_at_once_when_the_hold_period_is_zero()
+    {
+        var (merged, a10) = MergeThreeHours();
+        Holding.Hold(a10, merged, Now);
+
+        var record = Holding.Recheck(Path.Combine(HeldDay, "100000.held.json"), Now, TimeSpan.Zero);
+
+        Assert.Equal("ready", record.Status);
+    }
+
+    [Fact]
     public void A_held_segment_that_changed_is_not_ready()
     {
         var (merged, a10) = MergeThreeHours();

@@ -59,8 +59,6 @@ public sealed record RetryRequest(DateTimeOffset? HourUtc);
 /// </summary>
 public sealed partial class ConsolidatorService(ConsolidatorSettings settings, IClock clock, ILogger<ConsolidatorService> logger) : BackgroundService
 {
-    static readonly TimeSpan Interval = TimeSpan.FromHours(1);
-
     public const string HeldSidecarMissing = "merged hour sidecar missing while its originals are held";
 
     /// <summary>At most this many refused originals are named on /healthz; the count covers them all.</summary>
@@ -127,7 +125,7 @@ public sealed partial class ConsolidatorService(ConsolidatorSettings settings, I
 
             try
             {
-                await Task.Delay(Interval, stoppingToken);
+                await Task.Delay(settings.Interval, stoppingToken);
             }
             catch (OperationCanceledException)
             {
@@ -165,10 +163,10 @@ public sealed partial class ConsolidatorService(ConsolidatorSettings settings, I
         var b = Scan(settings.B);
         var merged = MergedHours();
         var open = EarliestOpenStart();
-        var eligible = Eligibility.Hours(a, b, merged, open, now, HourSettled);
+        var eligible = Eligibility.Hours(a, b, merged, open, now, HourSettled, settings.MinAge);
         var eligibleSet = eligible.ToHashSet();
         // Every hour old enough and closed, analysis aside; those not eligible are waiting for analysis.
-        var ripe = Eligibility.Hours(a, b, merged, open, now, _ => true);
+        var ripe = Eligibility.Hours(a, b, merged, open, now, _ => true, settings.MinAge);
         var waitingHours = ripe.Where(h => !eligibleSet.Contains(h)).ToList();
         var failures = Failures().ToDictionary(f => f.HourUtc);
         var empties = ReadEmpty();
@@ -329,7 +327,7 @@ public sealed partial class ConsolidatorService(ConsolidatorSettings settings, I
         foreach (var s in segments)
         {
             ct.ThrowIfCancellationRequested();
-            if (s.Meta.EndUtc + Eligibility.MinAge > now) continue;
+            if (s.Meta.EndUtc + settings.MinAge > now) continue;
 
             var first = FloorHour(s.Meta.StartUtc);
             var last = FloorHour(s.Meta.EndUtc > s.Meta.StartUtc ? s.Meta.EndUtc.AddTicks(-1) : s.Meta.StartUtc);
@@ -374,12 +372,12 @@ public sealed partial class ConsolidatorService(ConsolidatorSettings settings, I
     /// segment starts before its end, no failure is recorded for it, and either no segment of either recorder overlaps it
     /// or it was planned and held no frame (empty.json) with the same sources since.
     /// </summary>
-    static bool ResolvedEmpty(
+    bool ResolvedEmpty(
         DateTimeOffset hour, DateTimeOffset now, DateTimeOffset? open, IReadOnlySet<DateTimeOffset> failed,
         Dictionary<DateTimeOffset, EmptyHour> empties, List<SourceSegment> segments, IReadOnlyList<SourceSegment> a, IReadOnlyList<SourceSegment> b)
     {
         var end = hour.AddHours(1);
-        if (end + Eligibility.MinAge > now) return false;
+        if (end + settings.MinAge > now) return false;
         if (open is { } o && o < end) return false;
         if (failed.Contains(hour)) return false;
         if (!segments.Any(s => s.Meta.StartUtc < end && s.Meta.EndUtc > hour)) return true;
@@ -414,13 +412,13 @@ public sealed partial class ConsolidatorService(ConsolidatorSettings settings, I
         foreach (var (path, record) in Records())
         {
             ct.ThrowIfCancellationRequested();
-            var due = (record.Status == Holding.Held && now >= record.HeldUtc + Holding.HoldPeriod)
+            var due = (record.Status == Holding.Held && now >= record.HeldUtc + settings.HoldPeriod)
                 || (record.Status == Holding.Ready && (record.CheckedUtc is not { } c || now - c >= RecheckReadyAfter));
             if (!due) continue;
 
             try
             {
-                var updated = Holding.Recheck(path, now);
+                var updated = Holding.Recheck(path, now, settings.HoldPeriod);
                 if (updated.Status == Holding.Failed) logger.LogWarning("{Recorder} {File}: recheck failed: {Reason}", updated.Recorder, updated.File, updated.Reason);
                 else logger.LogInformation("{Recorder} {File}: rechecked, {Status}", updated.Recorder, updated.File, updated.Status);
             }

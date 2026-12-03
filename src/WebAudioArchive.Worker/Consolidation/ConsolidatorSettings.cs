@@ -5,17 +5,22 @@ public sealed record ConsolidatorSource(string Id, string Root);
 
 /// <summary>
 /// The consolidator's settings (issue #104), read from WAA_STATION, WAA_SOURCES (a=/data/a,b=/data/b), WAA_MERGED,
-/// WAA_ANALYSIS (empty means analysis is not waited for), WAA_CONSOLIDATE_MODE (merge or hold) and WAA_PORT.
+/// WAA_ANALYSIS (empty means analysis is not waited for), WAA_CONSOLIDATE_MODE (merge, hold or release), WAA_PORT, and the
+/// timings WAA_MIN_AGE_MINUTES, WAA_INTERVAL_MINUTES, WAA_MAX_HOURS_PER_PASS, WAA_HOLD_DAYS and WAA_MAX_UNPUSHED_HOURS.
 /// </summary>
 public sealed record ConsolidatorSettings(
-    string Station, ConsolidatorSource A, ConsolidatorSource B, string MergedRoot, string? AnalysisRoot, string Mode, string Port)
+    string Station, ConsolidatorSource A, ConsolidatorSource B, string MergedRoot, string? AnalysisRoot, string Mode, string Port,
+    TimeSpan MinAge, TimeSpan Interval, int MaxHoursPerPass, TimeSpan HoldPeriod, int MaxUnpushedHours)
 {
     public const string MergeMode = "merge";
     public const string HoldMode = "hold";
+    public const string ReleaseMode = "release";
 
     public IReadOnlyList<ConsolidatorSource> Sources => [A, B];
 
-    public bool Holds => Mode == HoldMode;
+    public bool Holds => Mode is HoldMode or ReleaseMode;
+
+    public bool Releases => Mode == ReleaseMode;
 
     /// <summary>&lt;merged&gt;/&lt;station&gt;: where failures.json and deletions.jsonl live.</summary>
     public string MergedStationDir => Path.Combine(MergedRoot, Station);
@@ -51,9 +56,17 @@ public sealed record ConsolidatorSettings(
         var analysis = get("WAA_ANALYSIS") ?? "/data/analysis";
         var mode = (get("WAA_CONSOLIDATE_MODE") ?? MergeMode).Trim().ToLowerInvariant();
         if (mode.Length == 0) mode = MergeMode;
-        if (mode is not (MergeMode or HoldMode)) errors.Add($"WAA_CONSOLIDATE_MODE '{mode}' must be merge or hold");
+        if (mode is not (MergeMode or HoldMode or ReleaseMode)) errors.Add($"WAA_CONSOLIDATE_MODE '{mode}' must be merge, hold or release");
+        if (mode == ReleaseMode && !string.IsNullOrWhiteSpace(analysis))
+            errors.Add("release mode deletes originals that analysis reads; set WAA_ANALYSIS empty until analysis reads merged hours (spec 4.5)");
 
         var port = get("WAA_PORT") ?? "8080";
+        var minAge = Whole(get, "WAA_MIN_AGE_MINUTES", 1440, errors);
+        var interval = Whole(get, "WAA_INTERVAL_MINUTES", 60, errors);
+        if (interval == 0) errors.Add("WAA_INTERVAL_MINUTES must be at least 1");
+        var maxHours = Whole(get, "WAA_MAX_HOURS_PER_PASS", 0, errors);
+        var holdDays = Whole(get, "WAA_HOLD_DAYS", 7, errors);
+        var maxUnpushed = Whole(get, "WAA_MAX_UNPUSHED_HOURS", 12, errors);
         if (errors.Count > 0) return (null, errors);
 
         return (new ConsolidatorSettings(
@@ -63,6 +76,17 @@ public sealed record ConsolidatorSettings(
             merged,
             string.IsNullOrWhiteSpace(analysis) ? null : analysis,
             mode,
-            port), errors);
+            port,
+            TimeSpan.FromMinutes(minAge), TimeSpan.FromMinutes(interval), maxHours, TimeSpan.FromDays(holdDays), maxUnpushed), errors);
+    }
+
+    /// <summary>A whole number of at least 0 from a setting, or <paramref name="fallback"/> when it is not set; adds an error otherwise.</summary>
+    static int Whole(Func<string, string?> get, string name, int fallback, List<string> errors)
+    {
+        var text = get(name)?.Trim();
+        if (string.IsNullOrEmpty(text)) return fallback;
+        if (int.TryParse(text, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var value)) return value;
+        errors.Add($"{name} '{text}' must be a whole number of at least 0");
+        return fallback;
     }
 }

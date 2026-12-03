@@ -200,14 +200,14 @@ public static class Holding
     }
 
     /// <summary>
-    /// Once <see cref="HoldPeriod"/> has passed since the hold, checks the held audio against its checksum and its frames
+    /// Once <paramref name="holdPeriod"/> (default <see cref="HoldPeriod"/>) has passed since the hold, checks the held audio against its checksum and its frames
     /// against the merged files again, and stores ready or failed with the reason. Before then the record is returned as it is.
     /// </summary>
-    public static HeldRecord Recheck(string heldJson, DateTimeOffset now)
+    public static HeldRecord Recheck(string heldJson, DateTimeOffset now, TimeSpan? holdPeriod = null)
     {
         var record = Load(heldJson);
         if (record.Status == Deleted) return record;
-        if (now < record.HeldUtc + HoldPeriod) return record;
+        if (now < record.HeldUtc + (holdPeriod ?? HoldPeriod)) return record;
 
         var reason = CheckHeld(heldJson, record);
         if (reason is null)
