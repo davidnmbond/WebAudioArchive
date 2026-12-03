@@ -24,6 +24,8 @@ public sealed class ConsolidatorSettingsTests
         Assert.Equal(0, settings.MaxHoursPerPass);
         Assert.Equal(TimeSpan.FromDays(7), settings.HoldPeriod);
         Assert.Equal(12, settings.MaxUnpushedHours);
+        Assert.Equal(TimeSpan.FromMinutes(120), settings.PeerWait);
+        Assert.False(settings.WaitsForPeer, "with the default 24-hour minimum age, hours do not wait for the peer pull");
         Assert.Equal(ConsolidatorSettings.MergeMode, settings.Mode);
         Assert.False(settings.Holds);
         Assert.False(settings.Releases);
@@ -34,7 +36,7 @@ public sealed class ConsolidatorSettingsTests
     {
         var (settings, errors) = Read(
             ("WAA_MIN_AGE_MINUTES", "15"), ("WAA_INTERVAL_MINUTES", "5"), ("WAA_MAX_HOURS_PER_PASS", "3"),
-            ("WAA_HOLD_DAYS", "0"), ("WAA_MAX_UNPUSHED_HOURS", "2"));
+            ("WAA_HOLD_DAYS", "0"), ("WAA_MAX_UNPUSHED_HOURS", "2"), ("WAA_PEER_WAIT_MINUTES", "30"));
 
         Assert.Empty(errors);
         Assert.NotNull(settings);
@@ -43,6 +45,36 @@ public sealed class ConsolidatorSettingsTests
         Assert.Equal(3, settings.MaxHoursPerPass);
         Assert.Equal(TimeSpan.Zero, settings.HoldPeriod);
         Assert.Equal(2, settings.MaxUnpushedHours);
+        Assert.Equal(TimeSpan.FromMinutes(30), settings.PeerWait);
+        Assert.True(settings.WaitsForPeer);
+    }
+
+    [Theory]
+    [InlineData("WAA_INTERVAL_MINUTES", "1440")]
+    [InlineData("WAA_HOLD_DAYS", "3650")]
+    [InlineData("WAA_MIN_AGE_MINUTES", "10080")]
+    [InlineData("WAA_PEER_WAIT_MINUTES", "10080")]
+    public void The_upper_bounds_are_allowed(string key, string value)
+    {
+        var (settings, errors) = Read((key, value));
+
+        Assert.Empty(errors);
+        Assert.NotNull(settings);
+    }
+
+    [Theory]
+    [InlineData("WAA_INTERVAL_MINUTES", "1441")]
+    [InlineData("WAA_HOLD_DAYS", "3651")]
+    [InlineData("WAA_MIN_AGE_MINUTES", "10081")]
+    [InlineData("WAA_PEER_WAIT_MINUTES", "10081")]
+    [InlineData("WAA_PEER_WAIT_MINUTES", "-1")]
+    [InlineData("WAA_PEER_WAIT_MINUTES", "2h")]
+    public void A_number_above_its_upper_bound_or_an_unusable_peer_wait_is_an_error_naming_the_setting(string key, string value)
+    {
+        var (settings, errors) = Read((key, value));
+
+        Assert.Null(settings);
+        Assert.Contains(errors, e => e.Contains(key, StringComparison.Ordinal));
     }
 
     [Fact]

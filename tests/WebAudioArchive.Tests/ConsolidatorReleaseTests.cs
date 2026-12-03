@@ -100,7 +100,7 @@ public sealed class ConsolidatorReleaseTests : IDisposable
     }
 
     /// <summary>The consolidator with no analysis to wait for and a hold period of 0, so a held original is rechecked in the pass that holds it.</summary>
-    TestConsolidator Host(string mode, int maxHoursPerPass = 0, int maxUnpushedHours = 12) => new(new()
+    TestConsolidator Host(string mode, int maxHoursPerPass = 0, int maxUnpushedHours = 12, int? minAgeMinutes = null, IClock? clock = null) => new(new()
     {
         ["WAA_STATION"] = "burst",
         ["WAA_SOURCES"] = $"a={Root("a")},b={Root("b")}",
@@ -110,7 +110,81 @@ public sealed class ConsolidatorReleaseTests : IDisposable
         ["WAA_HOLD_DAYS"] = "0",
         ["WAA_MAX_HOURS_PER_PASS"] = maxHoursPerPass.ToString(System.Globalization.CultureInfo.InvariantCulture),
         ["WAA_MAX_UNPUSHED_HOURS"] = maxUnpushedHours.ToString(System.Globalization.CultureInfo.InvariantCulture),
-    }, new ManualClock(Now));
+        ["WAA_MIN_AGE_MINUTES"] = minAgeMinutes?.ToString(System.Globalization.CultureInfo.InvariantCulture),
+    }, clock ?? new ManualClock(Now));
+
+    /// <summary>Recorder B's pull state, as the pull writes it to &lt;b&gt;/burst/sync.json.</summary>
+    void PeerSync(DateTimeOffset? caughtUpTo)
+    {
+        var dir = Path.Combine(Root("b"), "burst");
+        Directory.CreateDirectory(dir);
+        File.WriteAllText(Path.Combine(dir, SegmentPull.StateFile), JsonSerializer.Serialize(
+            new SyncState(Now, caughtUpTo, Epoch, 0, []), new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+    }
+
+    /// <summary>Recorder A alone holds a closed minute at 10:00; with a 15-minute minimum age the 10:00 hour is old enough at 11:15.</summary>
+    void OnlyA()
+    {
+        Directory.CreateDirectory(MergedRoot);
+        Directory.CreateDirectory(Path.Combine(Root("b"), "burst", "master"));
+        SegmentFiles.Live(Root("a"), "burst", Epoch, T0, T0 + SegmentLength);
+    }
+
+    [Fact]
+    public async Task With_a_short_minimum_age_an_hour_waits_until_the_peer_pull_is_caught_up_to_its_end()
+    {
+        OnlyA();
+        PeerSync(T0.AddMinutes(59));
+        var clock = new ManualClock(T0.AddMinutes(90));
+        await using var host = Host("merge", minAgeMinutes: 15, clock: clock);
+        var (client, service) = await host.StartAsync();
+
+        Assert.False(File.Exists(MergedMp3(T0)), "B's pull is caught up only to 10:59, before the hour's end");
+        var health = await Healthz(client);
+        Assert.Equal(1, health.GetProperty("backlogHours").GetInt32());
+        Assert.Equal(0, health.GetProperty("waitingForAnalysis").GetInt32());
+        Assert.Equal(15, health.GetProperty("minAgeMinutes").GetInt32());
+
+        // Caught up to the hour's end (segments end on the hour): merged.
+        PeerSync(T0.AddHours(1));
+        await service.RunOnceAsync(CancellationToken.None);
+        Assert.True(File.Exists(MergedMp3(T0)));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task With_a_short_minimum_age_and_no_readable_peer_state_an_hour_is_merged_after_the_peer_wait(bool corrupt)
+    {
+        OnlyA();
+        if (corrupt) File.WriteAllText(Path.Combine(Root("b"), "burst", SegmentPull.StateFile), "{ not json");
+        var clock = new ManualClock(T0.AddMinutes(90));
+        await using var host = Host("merge", minAgeMinutes: 15, clock: clock);
+        var (_, service) = await host.StartAsync();
+
+        Assert.False(File.Exists(MergedMp3(T0)), "no readable sync.json counts as not caught up");
+
+        // A minute short of two hours (the default WAA_PEER_WAIT_MINUTES) after the hour's end: still waiting.
+        clock.Set(T0.AddHours(3).AddMinutes(-1));
+        await service.RunOnceAsync(CancellationToken.None);
+        Assert.False(File.Exists(MergedMp3(T0)));
+
+        clock.Set(T0.AddHours(3));
+        await service.RunOnceAsync(CancellationToken.None);
+        Assert.True(File.Exists(MergedMp3(T0)), "the peer is not waited for longer than the peer wait");
+    }
+
+    [Fact]
+    public async Task With_the_default_minimum_age_the_peer_pull_is_not_waited_for()
+    {
+        OnlyA();
+        PeerSync(T0.AddMinutes(1));
+        await using var host = Host("merge");
+        var (client, _) = await host.StartAsync();
+
+        Assert.True(File.Exists(MergedMp3(T0)), "with a minimum age of 24 hours behaviour is unchanged");
+        Assert.Equal(1440, (await Healthz(client)).GetProperty("minAgeMinutes").GetInt32());
+    }
 
     static async Task<JsonElement> Healthz(HttpClient client)
     {

@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using WebAudioArchive.Core.Consolidation;
 using WebAudioArchive.Core.Recording;
+using WebAudioArchive.Core.Sync;
 
 namespace WebAudioArchive.Worker.Consolidation;
 
@@ -25,7 +26,8 @@ public sealed record RefusedOriginal(string Recorder, string File, string Reason
 /// What /healthz reports. Failures are reported here, never as an unhealthy status. HeldWaitingForAnalysis counts the
 /// closed originals whose hours are all merged that the last pass left in master/ because analysis may still read them.
 /// UnpushedHours, in release mode only (null otherwise), counts the merged hours the last pass found with no push receipt
-/// matching their current merge.sha256, those it merged included.
+/// matching their current merge.sha256, those it merged included. MinAgeMinutes is the configured minimum age, so the
+/// web app can tell when a waiting hour became old enough to merge.
 /// </summary>
 public sealed record ConsolidatorHealth(
     string Station,
@@ -44,7 +46,8 @@ public sealed record ConsolidatorHealth(
     int Refused,
     IReadOnlyList<RefusedOriginal> RefusedOriginals,
     int HeldWaitingForAnalysis,
-    int? UnpushedHours);
+    int? UnpushedHours,
+    int MinAgeMinutes);
 
 public sealed record DeletionItem(string? Recorder, string? File);
 
@@ -56,7 +59,7 @@ public sealed record DeletionResult(string? Recorder, string? File, bool Deleted
 public sealed record RetryRequest(DateTimeOffset? HourUtc);
 
 /// <summary>
-/// Issue #104: at start and then hourly, finishes interrupted moves, merges the eligible hours oldest first, and in hold
+/// Issue #104: at start and then every <see cref="ConsolidatorSettings.Interval"/>, finishes interrupted moves, merges the eligible hours oldest first, and in hold
 /// mode moves originals whose frames are all merged to held/, then rechecks held originals. One run at a time; an open
 /// segment (.part) is never read. Deletions happen when a manager confirms them through <see cref="DeleteAsync"/>, and in
 /// release mode only, once every merged hour holding an original's frames is verified on another host (<see cref="Release"/>).
@@ -179,7 +182,9 @@ public sealed partial class ConsolidatorService(ConsolidatorSettings settings, I
         // Oldest first. Merging stops at the earliest hour still waiting for analysis and at the earliest unresolved
         // failure, so the hour after it is merged only once that hour is, and joins it by its tail; until then the later
         // hours count in the backlog. It also stops after MaxHoursPerPass new merged hours and, in release mode, while
-        // MaxUnpushedHours merged hours are not yet verified on another host.
+        // MaxUnpushedHours merged hours are not yet verified on another host. With a minimum age under 24 hours it also
+        // stops at the first hour recorder B's pull has not caught up to, until PeerWait after that hour's end.
+        var peerCaughtUp = settings.WaitsForPeer ? PeerCaughtUpTo() : null;
         var settledHours = 0;
         var newlyMerged = 0;
         int? unpushed = settings.Releases ? UnpushedHours(merged) : null;
@@ -188,6 +193,12 @@ public sealed partial class ConsolidatorService(ConsolidatorSettings settings, I
         {
             ct.ThrowIfCancellationRequested();
             if (!eligibleSet.Contains(hour)) break;
+            if (!PeerReady(hour, peerCaughtUp, now))
+            {
+                logger.LogInformation("{Hour:O}: recorder {Peer}'s pull is not caught up to the hour's end; merging waits for it, at most {Wait} after the hour", hour, settings.B.Id, settings.PeerWait);
+                break;
+            }
+
             if (settings.MaxHoursPerPass > 0 && newlyMerged >= settings.MaxHoursPerPass)
             {
                 logger.LogInformation("{Hour:O}: {Merged} hour(s) merged this pass, the most per pass; the rest wait for the next pass", hour, newlyMerged);
@@ -276,6 +287,38 @@ public sealed partial class ConsolidatorService(ConsolidatorSettings settings, I
     }
 
     bool HourSettled(IReadOnlyList<SourceSegment> overlapping) => Eligibility.HourSettled(settings.AnalysisRoot, settings.Station, overlapping);
+
+    /// <summary>
+    /// Spec 4.3: whether an hour may be merged as far as recorder B's pull is concerned. Always true with a minimum age
+    /// of 24 hours or more. Otherwise true when the pull is caught up to the hour's end (sync.json's caughtUpToUtc at or
+    /// after it; segments end on the hour), or once <see cref="ConsolidatorSettings.PeerWait"/> has passed since the
+    /// hour's end.
+    /// </summary>
+    bool PeerReady(DateTimeOffset hour, DateTimeOffset? caughtUpTo, DateTimeOffset now)
+    {
+        if (!settings.WaitsForPeer) return true;
+        var end = hour.AddHours(1);
+        return caughtUpTo >= end || end + settings.PeerWait <= now;
+    }
+
+    /// <summary>
+    /// caughtUpToUtc from recorder B's &lt;root&gt;/&lt;station&gt;/sync.json, read once per pass; null (not caught up) when the
+    /// file is missing, cannot be read or parsed, or names no time.
+    /// </summary>
+    DateTimeOffset? PeerCaughtUpTo()
+    {
+        var path = Path.Combine(settings.B.Root, settings.Station, SegmentPull.StateFile);
+        try
+        {
+            if (!File.Exists(path)) return null;
+            return JsonSerializer.Deserialize<SyncState>(File.ReadAllText(path), Options)?.CaughtUpToUtc;
+        }
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
+        {
+            logger.LogWarning("{File} could not be read, so recorder {Peer} counts as not caught up: {Reason}", path, settings.B.Id, ex.Message);
+            return null;
+        }
+    }
 
     /// <summary>
     /// A recorder's originals already in held/, as segments named by their master/ place (so analysis's job ids match),
@@ -390,7 +433,7 @@ public sealed partial class ConsolidatorService(ConsolidatorSettings settings, I
     }
 
     /// <summary>
-    /// An unmerged hour that holds nothing to merge and never will: ended <see cref="Eligibility.MinAge"/> ago, no open
+    /// An unmerged hour that holds nothing to merge and never will: ended <see cref="ConsolidatorSettings.MinAge"/> ago, no open
     /// segment starts before its end, no failure is recorded for it, and either no segment of either recorder overlaps it
     /// or it was planned and held no frame (empty.json) with the same sources since.
     /// </summary>
@@ -604,7 +647,8 @@ public sealed partial class ConsolidatorService(ConsolidatorSettings settings, I
             refused.Count,
             [.. refused.Take(MaxRefusedShown)],
             _heldWaitingForAnalysis,
-            last?.UnpushedHours);
+            last?.UnpushedHours,
+            (int)settings.MinAge.TotalMinutes);
     }
 
     /// <summary>

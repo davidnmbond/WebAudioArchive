@@ -6,12 +6,21 @@ public sealed record ConsolidatorSource(string Id, string Root);
 /// <summary>
 /// The consolidator's settings (issue #104), read from WAA_STATION, WAA_SOURCES (a=/data/a,b=/data/b), WAA_MERGED,
 /// WAA_ANALYSIS (empty means analysis is not waited for), WAA_CONSOLIDATE_MODE (merge, hold or release), WAA_PORT, and the
-/// timings WAA_MIN_AGE_MINUTES, WAA_INTERVAL_MINUTES, WAA_MAX_HOURS_PER_PASS, WAA_HOLD_DAYS and WAA_MAX_UNPUSHED_HOURS.
+/// timings WAA_MIN_AGE_MINUTES, WAA_INTERVAL_MINUTES, WAA_MAX_HOURS_PER_PASS, WAA_HOLD_DAYS, WAA_MAX_UNPUSHED_HOURS and
+/// WAA_PEER_WAIT_MINUTES. <see cref="PeerWait"/> applies only while <see cref="MinAge"/> is under
+/// <see cref="PeerWaitBelowMinAge"/>: an hour then waits until recorder B's pull (its sync.json) is caught up to the
+/// hour's end, or until <see cref="PeerWait"/> after the hour's end.
 /// </summary>
 public sealed record ConsolidatorSettings(
     string Station, ConsolidatorSource A, ConsolidatorSource B, string MergedRoot, string? AnalysisRoot, string Mode, string Port,
-    TimeSpan MinAge, TimeSpan Interval, int MaxHoursPerPass, TimeSpan HoldPeriod, int MaxUnpushedHours)
+    TimeSpan MinAge, TimeSpan Interval, int MaxHoursPerPass, TimeSpan HoldPeriod, int MaxUnpushedHours, TimeSpan PeerWait)
 {
+    /// <summary>With a minimum age of this or more, hours do not wait for the peer pull (today's behaviour).</summary>
+    public static readonly TimeSpan PeerWaitBelowMinAge = TimeSpan.FromHours(24);
+
+    /// <summary>Whether merging waits for recorder B's pull: only while the minimum age is under 24 hours.</summary>
+    public bool WaitsForPeer => MinAge < PeerWaitBelowMinAge;
+
     public const string MergeMode = "merge";
     public const string HoldMode = "hold";
     public const string ReleaseMode = "release";
@@ -61,12 +70,13 @@ public sealed record ConsolidatorSettings(
             errors.Add("release mode deletes originals that analysis reads; set WAA_ANALYSIS empty until analysis reads merged hours (spec 4.5)");
 
         var port = get("WAA_PORT") ?? "8080";
-        var minAge = Whole(get, "WAA_MIN_AGE_MINUTES", 1440, errors);
-        var interval = Whole(get, "WAA_INTERVAL_MINUTES", 60, errors);
+        var minAge = Whole(get, "WAA_MIN_AGE_MINUTES", 1440, errors, max: 10080);
+        var interval = Whole(get, "WAA_INTERVAL_MINUTES", 60, errors, max: 1440);
         if (interval == 0) errors.Add("WAA_INTERVAL_MINUTES must be at least 1");
         var maxHours = Whole(get, "WAA_MAX_HOURS_PER_PASS", 0, errors);
-        var holdDays = Whole(get, "WAA_HOLD_DAYS", 7, errors);
+        var holdDays = Whole(get, "WAA_HOLD_DAYS", 7, errors, max: 3650);
         var maxUnpushed = Whole(get, "WAA_MAX_UNPUSHED_HOURS", 12, errors);
+        var peerWait = Whole(get, "WAA_PEER_WAIT_MINUTES", 120, errors, max: 10080);
         if (errors.Count > 0) return (null, errors);
 
         return (new ConsolidatorSettings(
@@ -77,16 +87,30 @@ public sealed record ConsolidatorSettings(
             string.IsNullOrWhiteSpace(analysis) ? null : analysis,
             mode,
             port,
-            TimeSpan.FromMinutes(minAge), TimeSpan.FromMinutes(interval), maxHours, TimeSpan.FromDays(holdDays), maxUnpushed), errors);
+            TimeSpan.FromMinutes(minAge), TimeSpan.FromMinutes(interval), maxHours, TimeSpan.FromDays(holdDays), maxUnpushed,
+            TimeSpan.FromMinutes(peerWait)), errors);
     }
 
-    /// <summary>A whole number of at least 0 from a setting, or <paramref name="fallback"/> when it is not set; adds an error otherwise.</summary>
-    static int Whole(Func<string, string?> get, string name, int fallback, List<string> errors)
+    /// <summary>
+    /// A whole number of at least 0, and at most <paramref name="max"/> when one is given, from a setting, or
+    /// <paramref name="fallback"/> when it is not set; adds an error naming the setting otherwise.
+    /// </summary>
+    static int Whole(Func<string, string?> get, string name, int fallback, List<string> errors, int? max = null)
     {
         var text = get(name)?.Trim();
         if (string.IsNullOrEmpty(text)) return fallback;
-        if (int.TryParse(text, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var value)) return value;
-        errors.Add($"{name} '{text}' must be a whole number of at least 0");
-        return fallback;
+        if (!int.TryParse(text, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var value))
+        {
+            errors.Add($"{name} '{text}' must be a whole number of at least 0");
+            return fallback;
+        }
+
+        if (max is { } most && value > most)
+        {
+            errors.Add($"{name} '{text}' must be at most {most}");
+            return fallback;
+        }
+
+        return value;
     }
 }
