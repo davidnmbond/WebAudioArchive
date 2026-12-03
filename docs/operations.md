@@ -199,6 +199,70 @@ makes the next run move its `.mp3` and `.json` back to `master/` (only while its
 the merged sidecar and `POST /retry` as above. An hour named by a deleted original (its tombstone record or its line
 in `deletions.jsonl`) can never be re-merged.
 
+## Phase 1: push and release
+
+Phase 1 copies each merged hour to a second host and lets this PC delete its originals once the copy is proven, so
+the disk stops filling. It is the consolidator's `release` mode plus a push that runs on the host.
+
+**What release does.** `WAA_CONSOLIDATE_MODE: release` holds each original once every hour holding its frames is
+merged, rechecks it at once (hold days 0, so `WAA_HOLD_DAYS: "0"`), and deletes the held `.mp3` only when every merged
+hour holding its frames has a push receipt whose `sha256` equals the merged sidecar's `merge.sha256`. No manager
+confirmation is asked for, and the tombstone and `deletions.jsonl` line are written as for any deletion. Merging pauses
+while `WAA_MAX_UNPUSHED_HOURS` (12) or more merged hours have no matching receipt; `0` means merging never starts. The
+consolidator refuses to start in release mode while `WAA_ANALYSIS` is set, because analysis does not yet read merged
+hours. The other settings are `WAA_MIN_AGE_MINUTES: "15"`, `WAA_INTERVAL_MINUTES: "5"` and `WAA_MAX_HOURS_PER_PASS: "6"`
+(`0` is no cap). `/healthz` on http://127.0.0.1:8096/healthz reports `unpushedHours`.
+
+**Receipts and push state.** Each pushed hour leaves a receipt at
+`data/merged/<station>/pushed/<yyyy>/<MM-dd>/<HHmmss>.json` (hour, peer, remote path, `sha256`, bytes, time), beside
+`master/`. Each push run also writes `data/merged/<station>/push.json` (when it ran, what it pushed and any problems).
+A changed merged hour is pushed again, because its receipt's `sha256` no longer matches.
+
+**To pause deleting and pushing**, set `WAA_CONSOLIDATE_MODE: merge` in `docker/docker-compose.yml` and recreate the
+consolidator (`docker compose -f docker/docker-compose.yml up -d consolidator`, always naming the service). Merging
+continues, originals are held as before and nothing new is deleted without a manager's confirmation. To stop pushing,
+disable the scheduled task below.
+
+**The push** is `dotnet <publish dir>/WebAudioArchive.Worker.dll --push <push-config.json>`. It runs on the host, not in
+a container, uses this PC's own `ssh` and `scp` with key authentication only, runs once and exits (0 when there were no
+problems, 1 otherwise; the scheduled task tries again 5 minutes later). Write the config outside the repository, for
+example as `data/merged/burst/push-config.json`:
+
+        { "host": "<user>@pdl-rune-02.panoramicdata.com",
+          "peer": "pdl-rune-02",
+          "remoteMergedMaster": "/home/<user>/WebAudioArchive/data/merged-from-home/burst/master",
+          "mergedStationDir": "<path to this repository>/data/merged/burst" }
+
+`peer` is the name written into receipts. The remote folder must exist and be owned by the SSH user before the first
+push.
+
+**Rollout order** (every container step needs the owner's go-ahead; never use `--remove-orphans`, always name services):
+
+1. Rebuild sidecars that were never written in idle folders, for example the local B that never starts again:
+   `dotnet <publish dir>/WebAudioArchive.Worker.dll --repair-sidecars data/b burst home-b` (arguments: recorder root,
+   station, instance id). A running recorder repairs its own on its next start; do not restart it for this.
+2. On the second host create `~/WebAudioArchive/data/merged-from-home/burst/master`, owned by the SSH user.
+3. On this PC write the push config, publish the worker again
+   (`dotnet publish src/WebAudioArchive.Worker -c Release -o C:/ProgramData/WebAudioArchive/pull`) and run one `--push`
+   by hand. Nothing is merged yet, so it should report that it pushed 0 hours.
+4. Register the push as the scheduled task "WebAudioArchive push merged": every 5 minutes, through `conhost.exe --headless`
+   so no window appears, with `Register-ScheduledTask`, running as the logged-on user whose SSH key the second host
+   accepts (as for the pull):
+
+        $action = New-ScheduledTaskAction -Execute "conhost.exe" -Argument "--headless dotnet C:\ProgramData\WebAudioArchive\pull\WebAudioArchive.Worker.dll --push <path to push-config.json>"
+        $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 5)
+        $principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive
+        Register-ScheduledTask -TaskName "WebAudioArchive push merged" -Action $action -Trigger $trigger -Principal $principal
+
+5. Build the shared image and start the consolidator in release mode (running recorders are left alone). Create
+   `data/merged` first if it is missing:
+   `docker compose -f docker/docker-compose.recorders.yml build recorder-a`, then
+   `docker compose -f docker/docker-compose.yml up -d consolidator`.
+6. Verify over two hours: `/healthz` shows merges and `unpushedHours` at or below 12; `push.json` shows pushes with no
+   problems; `deletions.jsonl` grows; on the second host `sha256sum` of a pushed hour's `.mp3` equals its sidecar's
+   `merge.sha256`; free space on C: rises; both recorders' `/healthz` stay green throughout.
+7. Rerun the gap table script against `data/merged` to confirm no hour lost coverage.
+
 ## Web app (MVP)
 
 Open `http://127.0.0.1:8090`. The container is `waa-web` (image `webaudioarchive-web:local`, built from
