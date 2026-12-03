@@ -8,6 +8,9 @@ static string Setting(IConfiguration c, string name, string fallback) => c[name]
 // --pull: copies a remote recorder's closed segments into this PC's data folder once (see PullCommand), then exits.
 if (PullCommand.Requested(args)) return PullCommand.Run(args);
 
+// --push: copies this PC's merged hours to the peer host once (see PushCommand), then exits.
+if (PushCommand.Requested(args)) return PushCommand.Run(args);
+
 // --repair-sidecars: rebuilds sidecars that were never written in an idle recorder folder (see RepairSidecarsCommand), then exits.
 if (RepairSidecarsCommand.Requested(args)) return RepairSidecarsCommand.Run(args);
 

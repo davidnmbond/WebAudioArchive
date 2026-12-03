@@ -1,0 +1,58 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Text.RegularExpressions;
+
+namespace WebAudioArchive.Core.Sync;
+
+/// <summary>
+/// What the SSH-backed stores share: the host and path patterns, the ssh options and a runner for the system's own
+/// ssh and scp (key authentication only, no prompts). Every failure to run a program is an <see cref="IOException"/>.
+/// </summary>
+internal static partial class SshTransport
+{
+    public static readonly string[] SshOptions = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=15"];
+
+    public static void RequireHost(string host)
+    {
+        if (!HostPattern().IsMatch(host)) throw new ArgumentException($"'{host}' is not a host name or user@host.", nameof(host));
+    }
+
+    public static string RequireAbsolutePath(string path, string paramName)
+    {
+        if (!PathPattern().IsMatch(path)) throw new ArgumentException($"'{path}' is not an absolute path of plain names.", paramName);
+        return path.TrimEnd('/');
+    }
+
+    public static string Run(string program, IReadOnlyList<string> args, TimeSpan timeout)
+    {
+        var start = new ProcessStartInfo(program) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+        foreach (var a in args) start.ArgumentList.Add(a);
+        Process? process;
+        try
+        {
+            process = Process.Start(start);
+        }
+        catch (Win32Exception ex)
+        {
+            throw new IOException($"{program} could not be started: {ex.Message}", ex);
+        }
+
+        using var p = process ?? throw new IOException($"{program} could not be started.");
+        var stdout = p.StandardOutput.ReadToEndAsync();
+        var stderr = p.StandardError.ReadToEndAsync();
+        if (!p.WaitForExit(timeout))
+        {
+            p.Kill(entireProcessTree: true);
+            throw new IOException($"{program} did not finish within {timeout.TotalMinutes:0} minutes.");
+        }
+
+        if (p.ExitCode != 0) throw new IOException($"{program} failed ({p.ExitCode}): {stderr.Result.Trim()}");
+        return stdout.Result;
+    }
+
+    [GeneratedRegex(@"^([A-Za-z0-9._-]+@)?[A-Za-z0-9.-]+$")]
+    private static partial Regex HostPattern();
+
+    [GeneratedRegex(@"^/[A-Za-z0-9._/-]+$")]
+    private static partial Regex PathPattern();
+}
