@@ -72,7 +72,12 @@ public class RecorderProjectTests
         Assert.DoesNotContain("depends_on", c);
         Assert.Contains("image: webaudioarchive:local", c);
         Assert.Contains("[\"--consolidate\"]", c);
-        Assert.Contains("WAA_CONSOLIDATE_MODE: merge", c);
+        // Plan 6 phase 1: release mode with the rollout's timings (docs/operations.md, "Phase 1: push and release").
+        Assert.Contains("WAA_CONSOLIDATE_MODE: release", c);
+        Assert.Contains("WAA_MIN_AGE_MINUTES: \"15\"", c);
+        Assert.Contains("WAA_HOLD_DAYS: \"0\"", c);
+        Assert.Contains("WAA_MAX_UNPUSHED_HOURS: \"12\"", c);
+        Assert.Contains("WAA_PEER_WAIT_MINUTES: \"120\"", c);
         Assert.Contains("WAA_SOURCES: a=/data/a,b=/data/b", c);
         // Owner decision: analysis is not required until the analysis service runs (issue #111); the read-only mount
         // stays so switching it on is one line.
