@@ -12,6 +12,7 @@ internal static partial class SshTransport
 {
     public static readonly string[] SshOptions = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=15"];
 
+    /// <summary>A host name or user@host of plain characters. Neither part may begin with '-', which ssh or scp would read as an option.</summary>
     public static void RequireHost(string host)
     {
         if (!HostPattern().IsMatch(host)) throw new ArgumentException($"'{host}' is not a host name or user@host.", nameof(host));
@@ -50,7 +51,7 @@ internal static partial class SshTransport
         return stdout.Result;
     }
 
-    [GeneratedRegex(@"^([A-Za-z0-9._-]+@)?[A-Za-z0-9.-]+$")]
+    [GeneratedRegex(@"^([A-Za-z0-9._][A-Za-z0-9._-]*@)?[A-Za-z0-9.][A-Za-z0-9.-]*$")]
     private static partial Regex HostPattern();
 
     [GeneratedRegex(@"^/[A-Za-z0-9._/-]+$")]

@@ -21,9 +21,14 @@ public sealed class MergedPushTests : IDisposable
     string Station => Path.Combine(_root, "merged", "burst");
     string RemoteDir => Path.Combine(_root, "peer");
 
-    /// <summary>A store over a folder; hooks let a test corrupt the copy or throw.</summary>
+    /// <summary>
+    /// A store over a folder, keeping the <see cref="IRemoteStore"/> contract: an existing .mp3 that differs is moved aside
+    /// (at most one .replaced-* copy per file), an existing .json is replaced in place. Hooks let a test corrupt the copy or throw.
+    /// </summary>
     sealed class FolderStore(string dir) : IRemoteStore
     {
+        int _replaced;
+
         public List<string> Uploads { get; } = [];
         public Func<string, bool>? ThrowOn { get; set; }
         public Func<string, bool>? Corrupt { get; set; }
@@ -40,6 +45,13 @@ public sealed class MergedPushTests : IDisposable
             Uploads.Add(relativePath);
             var target = Path.Combine(dir, relativePath);
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            if (relativePath.EndsWith(".mp3", StringComparison.Ordinal) && File.Exists(target)
+                && !File.ReadAllBytes(target).AsSpan().SequenceEqual(File.ReadAllBytes(localFile)))
+            {
+                foreach (var old in Directory.GetFiles(Path.GetDirectoryName(target)!, Path.GetFileName(target) + ".replaced-*")) File.Delete(old);
+                File.Move(target, target + ".replaced-" + ++_replaced);
+            }
+
             File.Copy(localFile, target, overwrite: true);
             if (Corrupt?.Invoke(relativePath) == true) File.AppendAllText(target, "x");
         }
@@ -132,10 +144,45 @@ public sealed class MergedPushTests : IDisposable
         var healthy = new FolderStore(RemoteDir);
         var second = Push(healthy).Run(CancellationToken.None);
 
+        // The .mp3 arrived on the first run and its checksum matches, so only the .json is sent again.
         Assert.Equal(1, second.Pushed);
         Assert.Empty(second.Problems);
-        Assert.Equal(["2026/10-23/100000.mp3", "2026/10-23/100000.json"], healthy.Uploads);
+        Assert.Equal(["2026/10-23/100000.json"], healthy.Uploads);
         Assert.NotNull(PushReceipts.Read(Station, T));
+        Assert.Empty(Directory.GetFiles(RemoteDir, "*.replaced-*", SearchOption.AllDirectories));
+    }
+
+    [Fact]
+    public void A_local_mp3_that_does_not_match_its_sidecar_is_not_uploaded()
+    {
+        var stem = Hour(T, "first hour");
+        File.AppendAllText(stem + ".mp3", "changed after the merge");
+        Hour(T.AddHours(1), "second hour");
+        var store = new FolderStore(RemoteDir);
+
+        var result = Push(store).Run(CancellationToken.None);
+
+        Assert.Equal(0, result.Pushed);
+        var problem = Assert.Single(result.Problems);
+        Assert.Contains("2026/10-23/100000.mp3", problem);
+        Assert.Empty(store.Uploads);
+        Assert.Null(PushReceipts.Read(Station, T));
+        Assert.Null(PushReceipts.Read(Station, T.AddHours(1)));
+    }
+
+    [Fact]
+    public void Pushing_the_same_hour_again_keeps_no_replaced_copies()
+    {
+        Hour(T, "first hour");
+        Push(new FolderStore(RemoteDir)).Run(CancellationToken.None);
+        Directory.Delete(Path.Combine(Station, "pushed"), recursive: true);
+        var store = new FolderStore(RemoteDir);
+
+        var result = Push(store).Run(CancellationToken.None);
+
+        Assert.Equal(1, result.Pushed);
+        Assert.Equal(["2026/10-23/100000.json"], store.Uploads);
+        Assert.Empty(Directory.GetFiles(RemoteDir, "*.replaced-*", SearchOption.AllDirectories));
     }
 
     [Fact]

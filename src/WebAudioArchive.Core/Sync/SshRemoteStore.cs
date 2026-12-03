@@ -45,7 +45,21 @@ public sealed partial class SshRemoteStore : IRemoteStore
         var directory = remote[..remote.LastIndexOf('/')];
         Ssh($"mkdir -p '{directory}'", CommandTimeout);
         SshTransport.Run("scp", ["-q", "-B", "-o", "ConnectTimeout=15", localFile, $"{_host}:{temporary}"], UploadTimeout);
-        Ssh($"if [ -e '{remote}' ]; then mv '{remote}' \"{remote}.replaced-$(date -u +%Y%m%dT%H%M%SZ)\"; fi && mv '{temporary}' '{remote}'", CommandTimeout);
+        Ssh(InstallCommand(remote, temporary), CommandTimeout);
+    }
+
+    /// <summary>
+    /// The shell command that renames an uploaded temporary file into place. A .json replaces the old one in place. An
+    /// .mp3 moves an existing copy aside to &lt;name&gt;.replaced-&lt;utc&gt; only when its bytes differ, removing older
+    /// .replaced-* copies first, so at most one is kept per file. Both paths are already validated (no quotes).
+    /// </summary>
+    internal static string InstallCommand(string remote, string temporary)
+    {
+        var install = $"mv -f '{temporary}' '{remote}'";
+        if (!remote.EndsWith(".mp3", StringComparison.Ordinal)) return install;
+        return $"if [ -e '{remote}' ] && ! cmp -s '{remote}' '{temporary}'; "
+            + $"then rm -f '{remote}'.replaced-* && mv '{remote}' \"{remote}.replaced-$(date -u +%Y%m%dT%H%M%SZ)\"; fi "
+            + $"&& {install}";
     }
 
     string Ssh(string command, TimeSpan timeout) =>

@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using WebAudioArchive.Core.Recording;
@@ -7,14 +8,17 @@ namespace WebAudioArchive.Core.Sync;
 
 /// <summary>
 /// The peer's merged-hour store. Paths are relative: yyyy/MM-dd/HHmmss.mp3 or .json.
-/// <see cref="Upload"/> writes under a temporary name and renames; an existing file is replaced only after being moved
-/// aside to &lt;name&gt;.replaced-&lt;utc&gt;.
 /// </summary>
 public interface IRemoteStore
 {
     /// <summary>The sha256 (lower-case hex) of a remote file, or null when it is not there.</summary>
     string? Sha256(string relativePath);
 
+    /// <summary>
+    /// Writes the file under a temporary name, then renames it into place. An existing .mp3 whose bytes differ is first
+    /// moved aside to &lt;name&gt;.replaced-&lt;utc&gt;, and older .replaced-* copies of it are removed, so at most one is
+    /// kept per file; an identical one is simply replaced. An existing .json is replaced in place, with no copy kept.
+    /// </summary>
     void Upload(string localFile, string relativePath);
 }
 
@@ -26,7 +30,9 @@ public sealed record PushState(DateTimeOffset LastRunUtc, int Pushed, IReadOnlyL
 /// <summary>
 /// Copies a station's merged hours to a peer, oldest first, and writes a <see cref="PushReceipt"/> for an hour only when
 /// the peer's checksum of the copied .mp3 equals the sidecar's <c>merge.sha256</c>. An hour whose receipt already matches
-/// is skipped. The run stops at the first failure, as the pull does, so a later hour is never receipted past a hole.
+/// is skipped. The local .mp3 is hashed first and never sent when it does not match its sidecar, and an .mp3 the peer
+/// already holds with the right checksum is not sent again. The run stops at the first failure, as the pull does, so a
+/// later hour is never receipted past a hole.
 /// </summary>
 public sealed class MergedPush(IRemoteStore remote, string peer, string mergedStationDir, TimeProvider time, ILogger log)
 {
@@ -80,9 +86,24 @@ public sealed class MergedPush(IRemoteStore remote, string peer, string mergedSt
             return null;
         }
 
-        remote.Upload(mp3, rel + ".mp3");
-        remote.Upload(jsonPath, rel + ".json");
+        // A local .mp3 that no longer matches its sidecar is never sent: the receipt would vouch for the sidecar's checksum.
+        var localSha = LocalSha256(mp3);
+        if (!string.Equals(localSha, sha, StringComparison.OrdinalIgnoreCase))
+        {
+            problems.Add($"{rel}.mp3 here has checksum {localSha}, but its sidecar's merge.sha256 is {sha}; not pushed.");
+            log.LogWarning("{Hour}.mp3 does not match its sidecar; not pushed", rel);
+            return null;
+        }
+
+        // The peer may already hold this exact .mp3 (a run that failed after sending it): it is not sent again.
         var remoteSha = remote.Sha256(rel + ".mp3");
+        if (!string.Equals(remoteSha, sha, StringComparison.OrdinalIgnoreCase))
+        {
+            remote.Upload(mp3, rel + ".mp3");
+            remoteSha = remote.Sha256(rel + ".mp3");
+        }
+
+        remote.Upload(jsonPath, rel + ".json");
         if (!string.Equals(remoteSha, sha, StringComparison.OrdinalIgnoreCase))
         {
             problems.Add($"{rel}.mp3 checksum on {peer} is {remoteSha ?? "missing"}, expected {sha}; no receipt written.");
@@ -109,6 +130,12 @@ public sealed class MergedPush(IRemoteStore remote, string peer, string mergedSt
         }
 
         return [.. hours.OrderBy(h => h.Hour)];
+    }
+
+    static string LocalSha256(string path)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        return Convert.ToHexStringLower(SHA256.HashData(stream));
     }
 
     static string Relative(DateTimeOffset hour) => hour.ToString("yyyy/MM-dd/HHmmss", CultureInfo.InvariantCulture);
