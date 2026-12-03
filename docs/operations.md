@@ -210,18 +210,27 @@ hour holding its frames has a push receipt whose `sha256` equals the merged side
 confirmation is asked for, and the tombstone and `deletions.jsonl` line are written as for any deletion. Merging pauses
 while `WAA_MAX_UNPUSHED_HOURS` (12) or more merged hours have no matching receipt; `0` means merging never starts. The
 consolidator refuses to start in release mode while `WAA_ANALYSIS` is set, because analysis does not yet read merged
-hours. The other settings are `WAA_MIN_AGE_MINUTES: "15"`, `WAA_INTERVAL_MINUTES: "5"` and `WAA_MAX_HOURS_PER_PASS: "6"`
-(`0` is no cap). `/healthz` on http://127.0.0.1:8096/healthz reports `unpushedHours`.
+hours. The other settings are `WAA_MIN_AGE_MINUTES: "15"` (at most 10080), `WAA_INTERVAL_MINUTES: "5"` (at most 1440),
+`WAA_MAX_HOURS_PER_PASS: "6"` (`0` is no cap) and `WAA_PEER_WAIT_MINUTES: "120"` (at most 10080; `WAA_HOLD_DAYS` is at
+most 3650). With a minimum age under 24 hours an hour is merged only once B's pull is caught up to the hour's end
+(`caughtUpToUtc` in `data/b/<station>/sync.json`) or, when the pull is behind, down or its `sync.json` is missing or
+unreadable, once `WAA_PEER_WAIT_MINUTES` have passed since the hour's end; at 24 hours or more the pull is not waited
+for. `/healthz` on http://127.0.0.1:8096/healthz reports `unpushedHours` and `minAgeMinutes`.
 
 **Receipts and push state.** Each pushed hour leaves a receipt at
 `data/merged/<station>/pushed/<yyyy>/<MM-dd>/<HHmmss>.json` (hour, peer, remote path, `sha256`, bytes, time), beside
 `master/`. Each push run also writes `data/merged/<station>/push.json` (when it ran, what it pushed and any problems).
 A changed merged hour is pushed again, because its receipt's `sha256` no longer matches.
 
-**To pause deleting and pushing**, set `WAA_CONSOLIDATE_MODE: merge` in `docker/docker-compose.yml` and recreate the
-consolidator (`docker compose -f docker/docker-compose.yml up -d consolidator`, always naming the service). Merging
-continues, originals are held as before and nothing new is deleted without a manager's confirmation. To stop pushing,
-disable the scheduled task below.
+**To pause**, disable the scheduled task "WebAudioArchive push merged" (below). Nothing new is pushed, so no new receipt
+is written and nothing more is deleted; merging carries on until `WAA_MAX_UNPUSHED_HOURS` merged hours are waiting for
+a receipt and then stops, so the disk use of merged hours is capped. Enable the task again to resume. **For a full
+stop**, stop the consolidator as well: `docker compose -f docker/docker-compose.yml stop consolidator` (always naming
+the service).
+
+Do not pause by switching to `merge` or `hold` mode. Neither is capped by unpushed hours: `merge` merges every eligible
+hour and holds and deletes nothing, so every original stays in `master/` beside its merged copy, and `hold` deletes
+nothing without a manager. Switching to either while there is a backlog can fill the disk.
 
 **The push** is `dotnet <publish dir>/WebAudioArchive.Worker.dll --push <push-config.json>`. It runs on the host, not in
 a container, uses this PC's own `ssh` and `scp` with key authentication only, runs once and exits (0 when there were no
@@ -238,14 +247,25 @@ push.
 
 **Rollout order** (every container step needs the owner's go-ahead; never use `--remove-orphans`, always name services):
 
-1. Rebuild sidecars that were never written in idle folders, for example the local B that never starts again:
-   `dotnet <publish dir>/WebAudioArchive.Worker.dll --repair-sidecars data/b burst home-b` (arguments: recorder root,
-   station, instance id). A running recorder repairs its own on its next start; do not restart it for this.
-2. On the second host create `~/WebAudioArchive/data/merged-from-home/burst/master`, owned by the SSH user.
-3. On this PC write the push config, publish the worker again
+1. On the second host create `~/WebAudioArchive/data/merged-from-home/burst/master`, owned by the SSH user.
+2. On this PC write the push config, publish the worker again
    (`dotnet publish src/WebAudioArchive.Worker -c Release -o C:/ProgramData/WebAudioArchive/pull`) and run one `--push`
    by hand. Nothing is merged yet, so it should report that it pushed 0 hours.
-4. Register the push as the scheduled task "WebAudioArchive push merged": every 5 minutes, through `conhost.exe --headless`
+3. Rebuild sidecars that were never written, in both recorder folders, before release starts:
+   `dotnet C:/ProgramData/WebAudioArchive/pull/WebAudioArchive.Worker.dll --repair-sidecars data/b burst home-b` and
+   `dotnet C:/ProgramData/WebAudioArchive/pull/WebAudioArchive.Worker.dll --repair-sidecars data/a burst home-a`
+   (arguments: recorder root, station, instance id). Each is safe beside a running recorder or pull: it repairs only
+   an `.mp3` last written at least 10 minutes ago. It exits 1 if any file could not be repaired; read its log, since
+   an original with no sidecar is never merged or deleted.
+4. Build the shared image and start the consolidator in release mode (running recorders are left alone). Create
+   `data/merged` first if it is missing:
+   `docker compose -f docker/docker-compose.recorders.yml build recorder-a`, then
+   `docker compose -f docker/docker-compose.yml up -d consolidator`.
+5. Once the first hour is merged (`/healthz` shows `lastMergedHourUtc`), run one `--push` by hand again and confirm it
+   pushed that hour with no problems, a receipt appeared under `data/merged/burst/pushed/` and, on the second host,
+   `sha256sum` of the pushed `.mp3` equals its sidecar's `merge.sha256`. This is the first real `scp` upload from a
+   `C:` path; do not rely on the scheduled task until it has worked by hand.
+6. Register the push as the scheduled task "WebAudioArchive push merged": every 5 minutes, through `conhost.exe --headless`
    so no window appears, with `Register-ScheduledTask`, running as the logged-on user whose SSH key the second host
    accepts (as for the pull):
 
@@ -254,14 +274,10 @@ push.
         $principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive
         Register-ScheduledTask -TaskName "WebAudioArchive push merged" -Action $action -Trigger $trigger -Principal $principal
 
-5. Build the shared image and start the consolidator in release mode (running recorders are left alone). Create
-   `data/merged` first if it is missing:
-   `docker compose -f docker/docker-compose.recorders.yml build recorder-a`, then
-   `docker compose -f docker/docker-compose.yml up -d consolidator`.
-6. Verify over two hours: `/healthz` shows merges and `unpushedHours` at or below 12; `push.json` shows pushes with no
+7. Verify over two hours: `/healthz` shows merges and `unpushedHours` at or below 12; `push.json` shows pushes with no
    problems; `deletions.jsonl` grows; on the second host `sha256sum` of a pushed hour's `.mp3` equals its sidecar's
    `merge.sha256`; free space on C: rises; both recorders' `/healthz` stay green throughout.
-7. Rerun the gap table script against `data/merged` to confirm no hour lost coverage.
+8. Rerun the gap table script against `data/merged` to confirm no hour lost coverage.
 
 ## Web app (MVP)
 
