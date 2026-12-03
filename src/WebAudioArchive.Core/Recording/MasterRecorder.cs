@@ -97,8 +97,10 @@ public sealed class MasterRecorder(string dataRoot, string stationId, string ins
             }
         }
 
-        // A closed .mp3 with no sidecar (killed while writing it) is never read as closed, so rebuild it here.
-        SidecarRepair.Repair(MasterDir, instanceId, stationId, log);
+        // A closed .mp3 with no sidecar (killed while writing it) is never read as closed, so rebuild it here. This
+        // recorder writes nothing yet, so a .json.tmp beside an .mp3 is a cut-short write at any age; an .mp3 with no
+        // .json.tmp may be another writer's (the pull's) still being finished, so it waits for the minimum age.
+        SidecarRepair.Repair(MasterDir, instanceId, stationId, SidecarRepair.MinAge, TimeSpan.Zero, log);
     }
 
     void RecoverOne(string part)

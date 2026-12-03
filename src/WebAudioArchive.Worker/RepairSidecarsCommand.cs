@@ -4,8 +4,10 @@ namespace WebAudioArchive.Worker;
 
 /// <summary>
 /// <c>--repair-sidecars &lt;recorderRoot&gt; &lt;station&gt; &lt;instanceId&gt;</c>: rebuilds the sidecar of every .mp3 in the
-/// station's master folder that has none, once, then exits (0 when it finished, 1 when it could not run). For a folder
-/// no recorder is starting on, where start-up recovery will not run.
+/// station's master folder that has none and was last written at least <see cref="SidecarRepair.MinAge"/> ago (with or
+/// without a .json.tmp beside it), once, then exits: 0 when every such file was repaired, 1 when any could not be or the
+/// command could not run. The minimum age makes it safe on a folder a recorder or the pull is writing (data/a, data/b):
+/// a file too recent is left for a later run and does not count as a failure.
 /// </summary>
 public static class RepairSidecarsCommand
 {
@@ -28,8 +30,9 @@ public static class RepairSidecarsCommand
             return 1;
         }
 
-        var repaired = SidecarRepair.Repair(master, args[3], args[2], log);
-        log.LogInformation("Rebuilt {Count} sidecars under {Master}", repaired, master);
-        return 0;
+        var result = SidecarRepair.Repair(master, args[3], args[2], SidecarRepair.MinAge, SidecarRepair.MinAge, log);
+        log.LogInformation("Rebuilt {Count} sidecars under {Master}; {Failed} could not be rebuilt; {TooRecent} left as too recent",
+            result.Repaired, master, result.Failed, result.TooRecent);
+        return result.Failed > 0 ? 1 : 0;
     }
 }
