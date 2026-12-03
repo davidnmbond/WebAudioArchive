@@ -170,6 +170,23 @@ public sealed class ConsolidationPageTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Status_measures_the_analysis_wait_from_the_consolidators_own_minimum_age()
+    {
+        // With a 15-minute minimum age, 2026-10-15 10:00 became eligible at 11:15 that day; at 2026-10-17 13:00 that is
+        // more than 48 h ago: amber (with the 24-hour fallback it would still be green, as the test above shows).
+        var waiting = Healthy.Replace("\"lastError\": null", "\"lastError\": null, \"oldestWaitingHourUtc\": \"2026-10-15T10:00:00Z\", \"minAgeMinutes\": 15", StringComparison.Ordinal);
+
+        var html = await StatusWith(waiting);
+
+        Assert.Contains("data-card=\"consolidation\" data-level=\"Amber\"", html);
+        Assert.Contains("waiting for analysis", html);
+
+        // A minute short of 48 h after 11:15: still green.
+        _time.Set(new DateTimeOffset(2026, 10, 17, 11, 14, 0, TimeSpan.Zero));
+        Assert.Contains("data-card=\"consolidation\" data-level=\"Green\"", await StatusWith(waiting));
+    }
+
+    [Fact]
     public async Task Status_marks_a_consolidator_that_has_not_run_for_3_hours_amber()
     {
         Assert.Contains("data-card=\"consolidation\" data-level=\"Green\"", await StatusWith(Healthy));

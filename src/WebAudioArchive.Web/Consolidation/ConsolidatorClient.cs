@@ -8,7 +8,10 @@ namespace WebAudioArchive.Web.Consolidation;
 /// <summary>One hour the consolidator could not merge, and why.</summary>
 public sealed record ConsolidatorFailure(DateTimeOffset HourUtc, string Reason);
 
-/// <summary>What the consolidator's /healthz reports (issue #104).</summary>
+/// <summary>
+/// What the consolidator's /healthz reports (issue #104). MinAgeMinutes is the consolidator's configured minimum age;
+/// null from a consolidator too old to report it.
+/// </summary>
 public sealed record ConsolidatorHealth(
     string Station,
     string Mode,
@@ -24,7 +27,8 @@ public sealed record ConsolidatorHealth(
     string? LastError,
     DateTimeOffset? OldestWaitingHourUtc = null,
     int Refused = 0,
-    IReadOnlyList<RefusedOriginal>? RefusedOriginals = null);
+    IReadOnlyList<RefusedOriginal>? RefusedOriginals = null,
+    int? MinAgeMinutes = null);
 
 /// <summary>An original whose hours are merged but that the consolidator refused to hold, and why.</summary>
 public sealed record RefusedOriginal(string Recorder, string File, string Reason);

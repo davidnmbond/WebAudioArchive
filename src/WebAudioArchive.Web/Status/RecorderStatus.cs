@@ -63,13 +63,17 @@ public sealed record ConsolidationStatus(ConsolidatorHealth? Health, HealthLevel
         if (h.LastRunUtc is not { } lastRun) return new(h, HealthLevel.Amber, "No consolidation run has finished yet.");
         if (now - lastRun > MaxRunAge)
             return new(h, HealthLevel.Amber, $"The last consolidation run finished at {ClipPlanner.Utc(lastRun)}, more than {MaxRunAge.TotalHours:0} hours ago.");
-        if (h.OldestWaitingHourUtc is { } waiting && now - EligibleAt(waiting) > MaxAnalysisWait)
+        if (h.OldestWaitingHourUtc is { } waiting && now - EligibleAt(waiting, h.MinAgeMinutes) > MaxAnalysisWait)
             return new(h, HealthLevel.Amber, $"The hour {ClipPlanner.Utc(waiting)} has been waiting for analysis for more than {MaxAnalysisWait.TotalHours:0} hours; merging stops there.");
         return new(h, HealthLevel.Green, "Merging normally.");
     }
 
-    /// <summary>When an hour became old enough to merge: its end plus the consolidator's minimum age.</summary>
-    static DateTimeOffset EligibleAt(DateTimeOffset hour) => hour.ToUniversalTime().AddHours(1) + Core.Consolidation.Eligibility.MinAge;
+    /// <summary>
+    /// When an hour became old enough to merge: its end plus the consolidator's minimum age, as its /healthz reports it
+    /// (minAgeMinutes), or 24 hours (<see cref="Core.Consolidation.Eligibility.MinAge"/>) from one that does not.
+    /// </summary>
+    static DateTimeOffset EligibleAt(DateTimeOffset hour, int? minAgeMinutes) =>
+        hour.ToUniversalTime().AddHours(1) + (minAgeMinutes is >= 0 and var m ? TimeSpan.FromMinutes(m) : Core.Consolidation.Eligibility.MinAge);
 }
 
 public static class StatusRules
