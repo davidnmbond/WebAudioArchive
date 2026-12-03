@@ -24,6 +24,8 @@ public sealed record RefusedOriginal(string Recorder, string File, string Reason
 /// <summary>
 /// What /healthz reports. Failures are reported here, never as an unhealthy status. HeldWaitingForAnalysis counts the
 /// closed originals whose hours are all merged that the last pass left in master/ because analysis may still read them.
+/// UnpushedHours, in release mode only (null otherwise), counts the merged hours the last pass found with no push receipt
+/// matching their current merge.sha256, those it merged included.
 /// </summary>
 public sealed record ConsolidatorHealth(
     string Station,
@@ -41,7 +43,8 @@ public sealed record ConsolidatorHealth(
     DateTimeOffset? OldestWaitingHourUtc,
     int Refused,
     IReadOnlyList<RefusedOriginal> RefusedOriginals,
-    int HeldWaitingForAnalysis);
+    int HeldWaitingForAnalysis,
+    int? UnpushedHours);
 
 public sealed record DeletionItem(string? Recorder, string? File);
 
@@ -55,7 +58,8 @@ public sealed record RetryRequest(DateTimeOffset? HourUtc);
 /// <summary>
 /// Issue #104: at start and then hourly, finishes interrupted moves, merges the eligible hours oldest first, and in hold
 /// mode moves originals whose frames are all merged to held/, then rechecks held originals. One run at a time; an open
-/// segment (.part) is never read. Deletions happen only when a manager confirms them through <see cref="DeleteAsync"/>.
+/// segment (.part) is never read. Deletions happen when a manager confirms them through <see cref="DeleteAsync"/>, and in
+/// release mode only, once every merged hour holding an original's frames is verified on another host (<see cref="Release"/>).
 /// </summary>
 public sealed partial class ConsolidatorService(ConsolidatorSettings settings, IClock clock, ILogger<ConsolidatorService> logger) : BackgroundService
 {
@@ -90,7 +94,7 @@ public sealed partial class ConsolidatorService(ConsolidatorSettings settings, I
     volatile int _heldWaitingForAnalysis;
     long _deletedBytes;
 
-    sealed record RunSummary(DateTimeOffset Utc, int BacklogHours, int WaitingForAnalysis, DateTimeOffset? OldestWaitingHourUtc);
+    sealed record RunSummary(DateTimeOffset Utc, int BacklogHours, int WaitingForAnalysis, DateTimeOffset? OldestWaitingHourUtc, int? UnpushedHours);
 
     /// <summary>Completes when the run made at start has finished (or failed).</summary>
     public Task FirstRun => _firstRun.Task;
@@ -174,13 +178,28 @@ public sealed partial class ConsolidatorService(ConsolidatorSettings settings, I
 
         // Oldest first. Merging stops at the earliest hour still waiting for analysis and at the earliest unresolved
         // failure, so the hour after it is merged only once that hour is, and joins it by its tail; until then the later
-        // hours count in the backlog.
+        // hours count in the backlog. It also stops after MaxHoursPerPass new merged hours and, in release mode, while
+        // MaxUnpushedHours merged hours are not yet verified on another host.
         var settledHours = 0;
+        var newlyMerged = 0;
+        int? unpushed = settings.Releases ? UnpushedHours(merged) : null;
         HashSet<DateTimeOffset>? heldAgainst = null;
         foreach (var hour in ripe)
         {
             ct.ThrowIfCancellationRequested();
             if (!eligibleSet.Contains(hour)) break;
+            if (settings.MaxHoursPerPass > 0 && newlyMerged >= settings.MaxHoursPerPass)
+            {
+                logger.LogInformation("{Hour:O}: {Merged} hour(s) merged this pass, the most per pass; the rest wait for the next pass", hour, newlyMerged);
+                break;
+            }
+
+            if (unpushed is { } waitingForPush && waitingForPush >= settings.MaxUnpushedHours)
+            {
+                logger.LogWarning("{Hour:O}: {Unpushed} merged hour(s) are not yet verified on another host; merging waits until they are pushed", hour, waitingForPush);
+                break;
+            }
+
             if (failures.TryGetValue(hour, out var failed))
             {
                 if (SameInputs(failed.Sources, Inputs(hour, a, b)))
@@ -234,6 +253,8 @@ public sealed partial class ConsolidatorService(ConsolidatorSettings settings, I
                 MergedHourWriter.Write(plan, settings.MergedMasterDir, settings.Station, now);
                 merged.Add(hour);
                 settledHours++;
+                newlyMerged++;
+                if (unpushed is not null) unpushed++;
                 logger.LogInformation("{Hour:O}: merged from {Pieces} piece(s), {Missing} stretch(es) missing from both", hour, plan.Pieces.Count, plan.Missing.Count);
             }
             catch (MergeVerificationException ex)
@@ -245,12 +266,13 @@ public sealed partial class ConsolidatorService(ConsolidatorSettings settings, I
         }
 
         if (emptiesChanged) WriteEmpty(empties);
-        _last = new RunSummary(now, eligible.Count - settledHours, waitingHours.Count, waitingHours.Count == 0 ? null : waitingHours[0]);
+        _last = new RunSummary(now, eligible.Count - settledHours, waitingHours.Count, waitingHours.Count == 0 ? null : waitingHours[0], unpushed);
 
         // Holding and rechecks run on every pass, a failed one included, so ready records stay fresh.
         var unresolved = Failures().Select(f => f.HourUtc).ToHashSet();
         if (settings.Holds) WithHeld(ct, () => Hold(now, open, unresolved, empties, ct));
         WithHeld(ct, () => Recheck(now, ct));
+        if (settings.Releases) WithHeld(ct, () => Release(now, ct));
     }
 
     bool HourSettled(IReadOnlyList<SourceSegment> overlapping) => Eligibility.HourSettled(settings.AnalysisRoot, settings.Station, overlapping);
@@ -581,7 +603,8 @@ public sealed partial class ConsolidatorService(ConsolidatorSettings settings, I
             last?.OldestWaitingHourUtc,
             refused.Count,
             [.. refused.Take(MaxRefusedShown)],
-            _heldWaitingForAnalysis);
+            _heldWaitingForAnalysis,
+            last?.UnpushedHours);
     }
 
     /// <summary>
