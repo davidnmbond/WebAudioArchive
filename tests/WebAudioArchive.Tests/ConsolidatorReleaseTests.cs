@@ -276,6 +276,40 @@ public sealed class ConsolidatorReleaseTests : IDisposable
     }
 
     [Fact]
+    public async Task A_corrupt_receipt_does_not_release()
+    {
+        Recordings(ThreeHours);
+        await using var host = Host("release");
+        var (client, service) = await host.StartAsync();
+
+        // Every original's merged files include 10:00, whose receipt cannot be parsed.
+        foreach (var start in ThreeHours) Pushed(Hour(start));
+        File.WriteAllText(PushReceipts.PathFor(MergedStationDir, T0), "{ \"hourUtc\": \"2026-10-15T10:00:00Z\", \"sha256\": ");
+        await service.RunOnceAsync(CancellationToken.None);
+
+        AssertNothingDeleted(ThreeHours);
+        Assert.Equal(1, (await Healthz(client)).GetProperty("unpushedHours").GetInt32());
+    }
+
+    [Fact]
+    public async Task A_corrupt_merged_sidecar_does_not_release()
+    {
+        Recordings(ThreeHours);
+        await using var host = Host("release");
+        var (_, service) = await host.StartAsync();
+
+        // Receipts carry the right checksums, then the 10:00 merged sidecar, which every original names, is damaged.
+        foreach (var start in ThreeHours) Pushed(Hour(start));
+        File.WriteAllText(Path.ChangeExtension(MergedMp3(T0), ".json"), "{ \"merge\": { \"sha256\": ");
+        await service.RunOnceAsync(CancellationToken.None);
+
+        AssertNothingDeleted(ThreeHours);
+        foreach (var id in new[] { "a", "b" })
+            foreach (var start in ThreeHours)
+                Assert.NotEqual(Holding.Deleted, Record(id, start)!.Status);
+    }
+
+    [Fact]
     public async Task An_original_is_kept_until_every_merged_hour_holding_its_frames_is_pushed()
     {
         Recordings(ThreeHours);
