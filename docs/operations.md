@@ -261,6 +261,9 @@ push.
    `data/merged` first if it is missing:
    `docker compose -f docker/docker-compose.recorders.yml build recorder-a`, then
    `docker compose -f docker/docker-compose.yml up -d consolidator`.
+   If this fails with `network waa declared as external, but could not be found`, recorder A is still running in the
+   older `docker` project, which never created `waa`. Create the network without touching the recorder:
+   `docker network create --label com.docker.compose.network=waa --label com.docker.compose.project=waa-recorders waa`.
 5. Once the first hour is merged (`/healthz` shows `lastMergedHourUtc`), run one `--push` by hand again and confirm it
    pushed that hour with no problems, a receipt appeared under `data/merged/burst/pushed/` and, on the second host,
    `sha256sum` of the pushed `.mp3` equals its sidecar's `merge.sha256`. This is the first real `scp` upload from a
