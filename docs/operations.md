@@ -445,7 +445,7 @@ and daily removes manifests older than 24 hours and any MP3 files left from befo
 
 Settings (environment variables): `WAA_STATION` (default `burst`), `WAA_RECORDERS` (`a=/data/a,b=/data/b`, required;
 start-up fails naming the setting if it is missing or a root does not exist), `WAA_RECORDER_HEALTH`
-(`a=http://recorder-a:8080/healthz,b=http://<b-host-lan-ip>:8081/healthz`), `WAA_CACHE` (default `/cache`), `WAA_PORT`
+(`a=http://recorder-a:8080/healthz,b=` then `WAA_RECORDER_B_HEALTH` from the git-ignored `docker/.env`), `WAA_CACHE` (default `/cache`), `WAA_PORT`
 (default 8080 inside the container), `WAA_STATIONS_CONFIG` (the stations config with the schedule URL and time zone;
 without it the Shows tab says the schedule is unavailable and everything else works).
 

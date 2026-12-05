@@ -47,7 +47,9 @@ public class RecorderProjectTests
         Assert.DoesNotContain("0.0.0.0", b);
         Assert.Contains(":8081:8080\"", b);
 
-        Assert.Contains("WAA_RECORDER_HEALTH: a=http://recorder-a:8080/healthz,b=http://<b-host-lan-ip>:8081/healthz", Main["web"]);
+        Assert.Contains("WAA_RECORDER_HEALTH: a=http://recorder-a:8080/healthz,b=${WAA_RECORDER_B_HEALTH:-http://recorder-b:8080/healthz}", Main["web"]);
+        // The remote host's LAN address lives in the git-ignored docker/.env, never in this public file.
+        Assert.DoesNotContain("192.168.", Main["web"]);
     }
 
     [Fact]
