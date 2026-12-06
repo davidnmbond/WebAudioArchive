@@ -36,7 +36,34 @@ internal static partial class SshTransport
         return start;
     }
 
-    public static string Run(string program, IReadOnlyList<string> args, TimeSpan timeout)
+    /// <summary>
+    /// Runs the program; one that times out is run once more with twice the time. On a loaded PC ssh was starved of CPU
+    /// for minutes, even before it touched the network. Every remote step here is safe to repeat (a listing, a checksum,
+    /// mkdir -p, a copy to a temporary name, an install the next pass rechecks). Any other failure is not retried.
+    /// </summary>
+    public static string Run(string program, IReadOnlyList<string> args, TimeSpan timeout) =>
+        Retrying(limit => RunOnce(program, args, limit), timeout);
+
+    internal static T Retrying<T>(Func<TimeSpan, T> attempt, TimeSpan timeout)
+    {
+        try
+        {
+            return attempt(timeout);
+        }
+        catch (CommandTimeoutException first)
+        {
+            try
+            {
+                return attempt(timeout * 2);
+            }
+            catch (CommandTimeoutException second)
+            {
+                throw new CommandTimeoutException(first.Program, second.Timeout, retried: true);
+            }
+        }
+    }
+
+    static string RunOnce(string program, IReadOnlyList<string> args, TimeSpan timeout)
     {
         var start = CreateStartInfo(program, args);
         Process? process;
@@ -56,7 +83,7 @@ internal static partial class SshTransport
         if (!p.WaitForExit(timeout))
         {
             p.Kill(entireProcessTree: true);
-            throw new IOException($"{program} did not finish within {timeout.TotalMinutes:0} minutes.");
+            throw new CommandTimeoutException(program, timeout);
         }
 
         if (p.ExitCode != 0) throw new IOException($"{program} failed ({p.ExitCode}): {stderr.Result.Trim()}");
