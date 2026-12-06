@@ -24,10 +24,21 @@ internal static partial class SshTransport
         return path.TrimEnd('/');
     }
 
+    /// <summary>
+    /// Every stream is redirected, stdin included: <see cref="Run"/> closes it at once, so a child that reads stdin sees
+    /// its end, as `ssh -n` would, and never waits on the task's console. (This is hygiene, not the cure for the pull
+    /// and push timeouts of December 2026: those were ssh starved of CPU on an overloaded PC, with or without stdin.)
+    /// </summary>
+    public static ProcessStartInfo CreateStartInfo(string program, IReadOnlyList<string> args)
+    {
+        var start = new ProcessStartInfo(program) { RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+        foreach (var a in args) start.ArgumentList.Add(a);
+        return start;
+    }
+
     public static string Run(string program, IReadOnlyList<string> args, TimeSpan timeout)
     {
-        var start = new ProcessStartInfo(program) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
-        foreach (var a in args) start.ArgumentList.Add(a);
+        var start = CreateStartInfo(program, args);
         Process? process;
         try
         {
@@ -39,6 +50,7 @@ internal static partial class SshTransport
         }
 
         using var p = process ?? throw new IOException($"{program} could not be started.");
+        p.StandardInput.Close();
         var stdout = p.StandardOutput.ReadToEndAsync();
         var stderr = p.StandardError.ReadToEndAsync();
         if (!p.WaitForExit(timeout))
