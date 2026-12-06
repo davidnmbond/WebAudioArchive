@@ -152,6 +152,7 @@ public sealed partial class ConsolidatorService(ConsolidatorSettings settings, I
         }
         finally
         {
+            RefreshFigures();
             _run.Release();
         }
     }
@@ -572,19 +573,23 @@ public sealed partial class ConsolidatorService(ConsolidatorSettings settings, I
         finally
         {
             _held.Release();
+            RefreshFigures();
         }
     }
 
     /// <summary>Removes a failure entry so the next run tries that hour again. False when there was none.</summary>
     public bool Retry(DateTimeOffset hourUtc)
     {
+        bool removed;
         lock (_failures)
         {
             var list = ReadFailures();
-            var removed = list.RemoveAll(f => f.HourUtc == hourUtc) > 0;
+            removed = list.RemoveAll(f => f.HourUtc == hourUtc) > 0;
             if (removed) WriteFailures(list);
-            return removed;
         }
+
+        RefreshFigures();
+        return removed;
     }
 
     void Record(ConsolidationFailure failure)
@@ -624,23 +629,55 @@ public sealed partial class ConsolidatorService(ConsolidatorSettings settings, I
         File.Move(tmp, FailuresFile, overwrite: true);
     }
 
-    public ConsolidatorHealth Health()
+    /// <summary>
+    /// The figures that need a scan of the held records, the merged hours and the deletions log. Gathered at the end of
+    /// every run, deletion and retry, never per /healthz request: over the Docker Desktop mount one scan took 42 s.
+    /// </summary>
+    sealed record Figures(DateTimeOffset? LastMergedHourUtc, IReadOnlyList<FailureSummary> Failures, int Held, int Ready, int HeldFailed, long DeletedBytes);
+
+    volatile Figures? _figures;
+
+    Figures ReadFigures()
     {
         var records = HeldRecords();
-        var refused = _refused;
         var hours = MergedHours();
-        var last = _last;
-        return new ConsolidatorHealth(
-            settings.Station,
-            settings.Mode,
+        return new Figures(
             hours.Count == 0 ? null : hours.Max(),
-            last?.BacklogHours ?? 0,
-            last?.WaitingForAnalysis ?? 0,
             [.. Failures().Select(f => new FailureSummary(f.HourUtc, f.Reason))],
             records.Count(r => r.Status == Holding.Held),
             records.Count(r => r.Status == Holding.Ready),
             records.Count(r => r.Status == Holding.Failed),
-            DeletedBytes(),
+            DeletedBytes());
+    }
+
+    void RefreshFigures()
+    {
+        try
+        {
+            _figures = ReadFigures();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            logger.LogWarning("Health figures could not be refreshed: {Reason}", ex.Message);
+        }
+    }
+
+    public ConsolidatorHealth Health()
+    {
+        var figures = _figures ??= ReadFigures();
+        var refused = _refused;
+        var last = _last;
+        return new ConsolidatorHealth(
+            settings.Station,
+            settings.Mode,
+            figures.LastMergedHourUtc,
+            last?.BacklogHours ?? 0,
+            last?.WaitingForAnalysis ?? 0,
+            figures.Failures,
+            figures.Held,
+            figures.Ready,
+            figures.HeldFailed,
+            figures.DeletedBytes,
             last?.Utc,
             _lastError,
             last?.OldestWaitingHourUtc,

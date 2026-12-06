@@ -213,6 +213,28 @@ public sealed class ConsolidatorHostTests : IDisposable
         Assert.Equal(0, health.GetProperty("heldWaitingForAnalysis").GetInt32());
     }
 
+    // Live on 2026-12-06 a /healthz that rescanned every held record, merged hour and deletion over the Docker Desktop
+    // mount took 42 s against a 5 s health check, so the container showed unhealthy. It answers from the figures the
+    // last run (or deletion, or retry) gathered; files changed by anything else show after the next run.
+    [Fact]
+    public async Task Healthz_answers_from_the_last_runs_figures_without_rescanning()
+    {
+        Record();
+        await using var factory = Host("hold", new ManualClock(Now));
+        var (client, service) = await StartAsync(factory);
+        var before = (await Healthz(client)).GetProperty("deletedBytes").GetInt64();
+
+        // Something other than the consolidator appends to the deletions log.
+        Directory.CreateDirectory(Path.Combine(MergedRoot, "burst"));
+        File.AppendAllText(Path.Combine(MergedRoot, "burst", "deletions.jsonl"), """{"bytes":1000}""" + "\n");
+
+        Assert.Equal(before, (await Healthz(client)).GetProperty("deletedBytes").GetInt64());
+
+        await service.RunOnceAsync(CancellationToken.None);
+
+        Assert.Equal(before + 1000, (await Healthz(client)).GetProperty("deletedBytes").GetInt64());
+    }
+
     // Owner decision after the plan 5 review, strict per segment: analysis writes state.json only when a job starts and
     // reads only master/, so holding waits for each segment's own analysis or for finished analysis of the other recorder
     // covering at least 98% of it.
