@@ -275,12 +275,18 @@ push.
         $action = New-ScheduledTaskAction -Execute "conhost.exe" -Argument "--headless dotnet C:\ProgramData\WebAudioArchive\pull\WebAudioArchive.Worker.dll --push <path to push-config.json>"
         $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 5)
         $principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive
-        Register-ScheduledTask -TaskName "WebAudioArchive push merged" -Action $action -Trigger $trigger -Principal $principal
+        $settings = New-ScheduledTaskSettingsSet -Priority 5 -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 30)
+        Register-ScheduledTask -TaskName "WebAudioArchive push merged" -Action $action -Trigger $trigger -Principal $principal -Settings $settings
+
+   Use priority 5 (normal) for the pull task too. Task Scheduler's default is 7 (below normal), and on a busy PC that
+   starved ssh of CPU for minutes, so passes stopped with "ssh did not finish within 2 minutes". To fix an existing
+   task: `$t = Get-ScheduledTask -TaskName "<name>"; $t.Settings.Priority = 5; Set-ScheduledTask -InputObject $t`.
+   A timed-out ssh or scp is retried once with twice the time.
 
 7. Verify over two hours: `/healthz` shows merges and `unpushedHours` at or below 12; `push.json` shows pushes with no
    problems; `deletions.jsonl` grows; on the second host `sha256sum` of a pushed hour's `.mp3` equals its sidecar's
    `merge.sha256`; free space on C: rises; both recorders' `/healthz` stay green throughout.
-8. Rerun the gap table script against `data/merged` to confirm no hour lost coverage.
+8. Run `scripts/Get-RecordingGaps.ps1` to confirm no hour lost coverage: its NEITHER table must not grow.
 
 ## Web app (MVP)
 
